@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Kettu for HarmonyOS mobile companion"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Kettu main application ability"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Kettu"
+    },
+    {
+      "name": "camera_permission_reason",
+      "value": "Scan pairing QR codes shown in Kettu on your computer"
+    }
+  ]
+}

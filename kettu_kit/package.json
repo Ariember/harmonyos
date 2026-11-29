@@ -1,0 +1,8 @@
+{
+  "name": "@kettu/kit-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --import ./src/test/ts-loader.mjs --test ./src/test/protocol.test.mjs"
+  }
+}

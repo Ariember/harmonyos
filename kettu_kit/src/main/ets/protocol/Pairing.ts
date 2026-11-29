@@ -1,0 +1,273 @@
+// Pairing codes (v1 direct, v2 relay, v3 pinned relay), link parsing, and 6-digit link verification codes.
+
+import {
+  concatBytes,
+  decodeBase64Url,
+  encodeBase32,
+  encodeBase64Url,
+  utf8Encode,
+} from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
+import type { DirectAddress } from './ProtocolTypes';
+import { relayIdBytes, relayOrigin } from './Relay';
+
+export const DIRECT_PAIRING_VERSION = 1;
+export const PAIRING_VERSION = 2;
+export const PINNED_PAIRING_VERSION = 3;
+export const PAIRING_URL = 'https://kettu.sh/pair';
+export const BROWSER_PAIRING_PATH = '/pair';
+export const PAIRING_SECRET_BYTES = 32;
+export const MAX_PAIRING_ADDRESSES = 16;
+export const MAX_PAIRING_RELAYS = 4;
+
+const KEY_BYTES = 32;
+const HEADER_BYTES = 1 + KEY_BYTES + PAIRING_SECRET_BYTES;
+const RELAY_ID_BYTES = 16;
+const PIN_BYTES = 32;
+const MAX_HOST_BYTES = 253;
+const MAX_RELAY_BYTES = 255;
+const HOST_CHARS_RE = /^[A-Za-z0-9.:_-]+$/;
+
+export const PAIRING_CODE_CONTEXT: Uint8Array = utf8Encode('kettu-link-pair-code/1');
+
+export interface PairingRelay {
+  id: string;
+  urls: string[];
+  pin?: string;
+}
+
+export interface PairingPayload {
+  version: number;
+  hostKey: Uint8Array;
+  secret: Uint8Array;
+  addresses: DirectAddress[];
+  relay?: PairingRelay;
+}
+
+function isValidPort(port: number): boolean {
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
+function asciiDecode(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+function encodeRelaySection(relay: PairingRelay): Uint8Array {
+  const id = relayIdBytes(relay.id);
+  if (id === null) {
+    throw new RangeError(`"${relay.id}" is not a valid relay id`);
+  }
+  const pin = relay.pin !== undefined ? decodeBase64Url(relay.pin) : null;
+  if (relay.pin !== undefined && (pin === null || pin.length !== PIN_BYTES)) {
+    throw new RangeError('A certificate pin must be 32 bytes');
+  }
+  if (pin !== null && (relay.urls.length === 0 || !relay.urls[0].startsWith('https:'))) {
+    throw new RangeError('Only an https relay may be certificate-pinned');
+  }
+  const encodedUrls: Uint8Array[] = [];
+  const limit = Math.min(relay.urls.length, MAX_PAIRING_RELAYS);
+  let urlBytesTotal = 0;
+  for (let i = 0; i < limit; i++) {
+    const url = relay.urls[i];
+    if (relayOrigin(url) !== url) {
+      throw new RangeError(`"${url}" is not a valid relay origin`);
+    }
+    const bytes = utf8Encode(url);
+    if (bytes.length > MAX_RELAY_BYTES) {
+      throw new RangeError(`"${url}" exceeds maximum relay URL length`);
+    }
+    encodedUrls.push(bytes);
+    urlBytesTotal += 1 + bytes.length;
+  }
+  const out = new Uint8Array(RELAY_ID_BYTES + 1 + urlBytesTotal + (pin !== null ? pin.length : 0));
+  out.set(id, 0);
+  out[RELAY_ID_BYTES] = encodedUrls.length;
+  let offset = RELAY_ID_BYTES + 1;
+  for (let i = 0; i < encodedUrls.length; i++) {
+    const u = encodedUrls[i];
+    out[offset] = u.length;
+    out.set(u, offset + 1);
+    offset += 1 + u.length;
+  }
+  if (pin !== null) {
+    out.set(pin, offset);
+  }
+  return out;
+}
+
+export function encodePairing(payload: PairingPayload): string {
+  if (payload.hostKey.length !== KEY_BYTES || payload.secret.length !== PAIRING_SECRET_BYTES) {
+    throw new RangeError('A pairing code requires a 32-byte host key and a 32-byte secret');
+  }
+  const relaySection = payload.relay !== undefined ? encodeRelaySection(payload.relay) : null;
+  const addrCount = Math.min(payload.addresses.length, MAX_PAIRING_ADDRESSES);
+  const encodedHosts: Uint8Array[] = [];
+  let addrBytesTotal = 0;
+  for (let i = 0; i < addrCount; i++) {
+    const addr = payload.addresses[i];
+    const encoded = utf8Encode(addr.host);
+    if (encoded.length === 0 || encoded.length > MAX_HOST_BYTES || !HOST_CHARS_RE.test(addr.host)) {
+      throw new RangeError(`"${addr.host}" is not a valid direct host`);
+    }
+    if (!isValidPort(addr.port)) {
+      throw new RangeError(`${addr.port} is not a valid TCP port`);
+    }
+    encodedHosts.push(encoded);
+    addrBytesTotal += 3 + encoded.length;
+  }
+
+  const totalLength = HEADER_BYTES + (relaySection !== null ? relaySection.length : 0) + addrBytesTotal;
+  const bytes = new Uint8Array(totalLength);
+  bytes[0] =
+    relaySection === null
+      ? DIRECT_PAIRING_VERSION
+      : payload.relay !== undefined && payload.relay.pin !== undefined
+        ? PINNED_PAIRING_VERSION
+        : PAIRING_VERSION;
+  bytes.set(payload.hostKey, 1);
+  bytes.set(payload.secret, 1 + KEY_BYTES);
+
+  let offset = HEADER_BYTES;
+  if (relaySection !== null) {
+    bytes.set(relaySection, offset);
+    offset += relaySection.length;
+  }
+  for (let i = 0; i < addrCount; i++) {
+    const hostBytes = encodedHosts[i];
+    const port = payload.addresses[i].port;
+    bytes[offset] = hostBytes.length;
+    bytes.set(hostBytes, offset + 1);
+    offset += 1 + hostBytes.length;
+    bytes[offset] = (port >>> 8) & 0xff;
+    bytes[offset + 1] = port & 0xff;
+    offset += 2;
+  }
+  return encodeBase64Url(bytes);
+}
+
+export function decodePairing(text: string): PairingPayload | null {
+  const bytes = decodeBase64Url(text);
+  if (bytes === null || bytes.length < HEADER_BYTES) {
+    return null;
+  }
+  const version = bytes[0];
+  if (
+    version !== DIRECT_PAIRING_VERSION &&
+    version !== PAIRING_VERSION &&
+    version !== PINNED_PAIRING_VERSION
+  ) {
+    return null;
+  }
+
+  let offset = HEADER_BYTES;
+  let relay: PairingRelay | undefined = undefined;
+  if (version !== DIRECT_PAIRING_VERSION) {
+    if (offset + RELAY_ID_BYTES + 1 > bytes.length) {
+      return null;
+    }
+    const id = encodeBase32(bytes.subarray(offset, offset + RELAY_ID_BYTES));
+    offset += RELAY_ID_BYTES;
+    const count = bytes[offset];
+    offset += 1;
+    if (count > MAX_PAIRING_RELAYS) {
+      return null;
+    }
+    const urls: string[] = [];
+    for (let i = 0; i < count; i++) {
+      if (offset >= bytes.length) {
+        return null;
+      }
+      const len = bytes[offset];
+      if (len === 0 || offset + 1 + len > bytes.length) {
+        return null;
+      }
+      const url = asciiDecode(bytes.subarray(offset + 1, offset + 1 + len));
+      offset += 1 + len;
+      if (relayOrigin(url) !== url) {
+        return null;
+      }
+      urls.push(url);
+    }
+    relay = { id, urls };
+    if (version === PINNED_PAIRING_VERSION) {
+      if (offset + PIN_BYTES > bytes.length || urls.length === 0 || !urls[0].startsWith('https:')) {
+        return null;
+      }
+      relay.pin = encodeBase64Url(bytes.subarray(offset, offset + PIN_BYTES));
+      offset += PIN_BYTES;
+    }
+  }
+
+  const addresses: DirectAddress[] = [];
+  while (offset < bytes.length) {
+    const len = bytes[offset];
+    if (len === 0 || offset + 1 + len + 2 > bytes.length) {
+      return null;
+    }
+    const host = asciiDecode(bytes.subarray(offset + 1, offset + 1 + len));
+    offset += 1 + len;
+    const port = (bytes[offset] << 8) | bytes[offset + 1];
+    offset += 2;
+    if (!HOST_CHARS_RE.test(host) || !isValidPort(port)) {
+      return null;
+    }
+    if (addresses.length === MAX_PAIRING_ADDRESSES) {
+      return null;
+    }
+    addresses.push({ host, port });
+  }
+
+  const result: PairingPayload = {
+    version,
+    hostKey: bytes.slice(1, 1 + KEY_BYTES),
+    secret: bytes.slice(1 + KEY_BYTES, HEADER_BYTES),
+    addresses,
+  };
+  if (relay !== undefined) {
+    result.relay = relay;
+  }
+  return result;
+}
+
+export function pairingLink(payload: PairingPayload): string {
+  return `${PAIRING_URL}#${encodePairing(payload)}`;
+}
+
+export function parsePairingLink(link: string): PairingPayload | null {
+  const trimmed = link.trim();
+  const hashIndex = trimmed.indexOf('#');
+  if (hashIndex < 0) {
+    return null;
+  }
+  const base = trimmed.slice(0, hashIndex);
+  const fragment = trimmed.slice(hashIndex + 1);
+  if (base === PAIRING_URL) {
+    return decodePairing(fragment);
+  }
+  // Also accept browser /pair links from hosted or LAN web clients.
+  const match = /^https?:\/\/[^/?#]+(\/pair)$/i.exec(base);
+  if (match !== null) {
+    return decodePairing(fragment);
+  }
+  return null;
+}
+
+/**
+ * Deterministic 6-digit out-of-band verification code from a completed Noise IKpsk1 handshake hash:
+ *   digest = SHA-256(UTF8("kettu-link-pair-code/1") || handshakeHash)
+ *   code   = String(uint32_be(digest[0..4]) % 1_000_000).padStart(6, "0")
+ */
+export async function linkPairingCode(handshakeHash: Uint8Array): Promise<string> {
+  if (handshakeHash.length !== 32) {
+    throw new RangeError('A Noise handshake hash must be 32 bytes');
+  }
+  const digest = await currentCryptoPrimitives().sha256(
+    concatBytes([PAIRING_CODE_CONTEXT, handshakeHash])
+  );
+  const value = new DataView(digest.buffer, digest.byteOffset, 4).getUint32(0, false);
+  return String(value % 1_000_000).padStart(6, '0');
+}

@@ -1,0 +1,30 @@
+# DevEco Studio & HarmonyOS build outputs
+.hvigor/
+.idea/
+.cxx/
+build/
+entry/build/
+kettu_kit/build/
+oh_modules/
+entry/oh_modules/
+kettu_kit/oh_modules/
+local.properties
+
+# Node.js test harness for kettu_kit
+node_modules/
+kettu_kit/node_modules/
+kettu_kit/dist/
+kettu_kit/.test-build/
+
+# Signing material (never commit)
+*.p12
+*.p7b
+*.cer
+*.csr
+*.keystore
+*.jks
+signingConfigs.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

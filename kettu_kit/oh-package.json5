@@ -1,0 +1,9 @@
+{
+  "name": "@kettu/kit",
+  "version": "0.0.1",
+  "description": "Kettu end-to-end encrypted protocol, Noise crypto, relay, push, and domain models for HarmonyOS.",
+  "main": "Index.ets",
+  "author": "KettuAI",
+  "license": "AGPL-3.0",
+  "dependencies": {}
+}

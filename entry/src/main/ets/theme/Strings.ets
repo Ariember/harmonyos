@@ -1,0 +1,229 @@
+// Instant English & Simplified Chinese localization table for Kettu for HarmonyOS.
+
+export type AppLanguage = 'en' | 'zh-CN';
+
+export interface KettuStrings {
+  // Tabs & Navigation
+  tabSessions: string;
+  tabBots: string;
+  tabArtifacts: string;
+  tabUsage: string;
+  navHosts: string;
+  navSettings: string;
+  newSession: string;
+  back: string;
+
+  // Welcome & Pairing
+  welcomeTagline: string;
+  welcomeSubtitle: string;
+  pairComputer: string;
+  tryDemo: string;
+  pairTitle: string;
+  pairScanQr: string;
+  pairPasteLink: string;
+  pairLinkPlaceholder: string;
+  pairConnect: string;
+  pairInvalidLink: string;
+  pairVerifying: string;
+  pairCodeHint: string;
+  pairDone: string;
+
+  // Inbox
+  searchPlaceholder: string;
+  allComputers: string;
+  sectionNeedsYou: string;
+  sectionRunning: string;
+  sectionRecent: string;
+  emptyInboxTitle: string;
+  emptyInboxSubtitle: string;
+  demoBanner: string;
+
+  // Session Thread & Composer
+  approvalAllow: string;
+  approvalDeny: string;
+  approvalResolved: string;
+  questionSubmit: string;
+  questionSubmitted: string;
+  composerPlaceholder: string;
+  composerSend: string;
+  composerQueue: string;
+  composerStop: string;
+  queuedLabel: string;
+  contextLabel: string;
+
+  // Hosts
+  hostsTitle: string;
+  addComputer: string;
+  connectionDirect: string;
+  connectionRelay: string;
+  connectionOffline: string;
+  unpairHost: string;
+
+  // Preview Tabs
+  botsSubtitle: string;
+  artifactsSubtitle: string;
+  usageSubtitle: string;
+  planLimitsHeader: string;
+  resetsInPrefix: string;
+
+  // Settings
+  settingsAppearance: string;
+  themeSystem: string;
+  themeLight: string;
+  themeDark: string;
+  settingsLanguage: string;
+  settingsTextSize: string;
+  settingsConnection: string;
+  settingsRelayUrl: string;
+  settingsOfflineDemo: string;
+  settingsAbout: string;
+  settingsEncryptionNote: string;
+}
+
+const EN_STRINGS: KettuStrings = {
+  tabSessions: 'Sessions',
+  tabBots: 'Bots',
+  tabArtifacts: 'Artifacts',
+  tabUsage: 'Usage',
+  navHosts: 'Computers',
+  navSettings: 'Settings',
+  newSession: 'New session',
+  back: 'Back',
+
+  welcomeTagline: 'Beauty is productivity.',
+  welcomeSubtitle:
+    'Reach Claude Code, Codex, OpenCode, Pi, and 44 more coding agents on your computers — end-to-end encrypted.',
+  pairComputer: 'Pair a computer',
+  tryDemo: 'Try offline demo',
+  pairTitle: 'Add computer',
+  pairScanQr: 'Scan QR code',
+  pairPasteLink: 'Or paste a pairing link from Kettu › Settings › Remote access › Add device',
+  pairLinkPlaceholder: 'https://kettu.sh/pair#...',
+  pairConnect: 'Connect & verify',
+  pairInvalidLink: 'Not a valid Kettu pairing link.',
+  pairVerifying: 'Confirm this 6-digit code on your computer',
+  pairCodeHint: 'Noise IKpsk1 handshake verified. Approve this HarmonyOS device on your computer to finish pairing.',
+  pairDone: 'Done',
+
+  searchPlaceholder: 'Search sessions, projects, computers…',
+  allComputers: 'All computers',
+  sectionNeedsYou: 'Needs you',
+  sectionRunning: 'Running',
+  sectionRecent: 'Recent',
+  emptyInboxTitle: 'No sessions yet',
+  emptyInboxSubtitle: 'Pair a computer or turn on Offline Demo Mode in Settings.',
+  demoBanner: 'Offline Demo Mode',
+
+  approvalAllow: 'Allow',
+  approvalDeny: 'Deny',
+  approvalResolved: 'Responded',
+  questionSubmit: 'Submit answer',
+  questionSubmitted: 'Answered',
+  composerPlaceholder: 'Message agent…',
+  composerSend: 'Send',
+  composerQueue: 'Queue',
+  composerStop: 'Stop',
+  queuedLabel: 'Queued',
+  contextLabel: 'Context',
+
+  hostsTitle: 'Computers',
+  addComputer: 'Add computer',
+  connectionDirect: 'Direct LAN',
+  connectionRelay: 'Encrypted Relay',
+  connectionOffline: 'Offline',
+  unpairHost: 'Unpair',
+
+  botsSubtitle: 'Autonomous coordinators & external channels across your computers.',
+  artifactsSubtitle: 'Sandboxed interactive pages, documents, and canvases from your sessions.',
+  usageSubtitle: 'Live subscription plan limits and token activity across connected hosts.',
+  planLimitsHeader: 'Plan limits',
+  resetsInPrefix: 'Resets in ',
+
+  settingsAppearance: 'Appearance',
+  themeSystem: 'System',
+  themeLight: 'Light',
+  themeDark: 'Dark',
+  settingsLanguage: 'Language',
+  settingsTextSize: 'Text size',
+  settingsConnection: 'Connection & Privacy',
+  settingsRelayUrl: 'Relay server',
+  settingsOfflineDemo: 'Offline demo mode',
+  settingsAbout: 'About Kettu for HarmonyOS',
+  settingsEncryptionNote: 'Noise_IK / IKpsk1 end-to-end encryption · AGPL-3.0 open source',
+};
+
+const ZH_STRINGS: KettuStrings = {
+  tabSessions: '会话',
+  tabBots: 'Bots',
+  tabArtifacts: 'Artifacts',
+  tabUsage: '用量',
+  navHosts: '电脑',
+  navSettings: '设置',
+  newSession: '新建会话',
+  back: '返回',
+
+  welcomeTagline: '颜值也是生产力。',
+  welcomeSubtitle:
+    '随时随地连接你电脑上的 Claude Code、Codex、OpenCode、Pi 等 48 款编码 Agent，全程端到端加密。',
+  pairComputer: '配对电脑',
+  tryDemo: '体验离线演示',
+  pairTitle: '添加电脑',
+  pairScanQr: '扫描二维码',
+  pairPasteLink: '或粘贴来自电脑端 Kettu › 设置 › 远程访问 › 添加设备 的配对链接',
+  pairLinkPlaceholder: 'https://kettu.sh/pair#...',
+  pairConnect: '连接并校验',
+  pairInvalidLink: '不是有效的 Kettu 配对链接。',
+  pairVerifying: '请在电脑上核对 6 位校验码',
+  pairCodeHint: '已完成 Noise IKpsk1 加密握手。请在电脑端确认放行这台鸿蒙设备。',
+  pairDone: '完成',
+
+  searchPlaceholder: '搜索会话、项目或电脑…',
+  allComputers: '全部电脑',
+  sectionNeedsYou: '待你处理',
+  sectionRunning: '运行中',
+  sectionRecent: '最近',
+  emptyInboxTitle: '暂无会话',
+  emptyInboxSubtitle: '配对一台电脑，或在设置中开启离线演示模式。',
+  demoBanner: '离线演示模式',
+
+  approvalAllow: '允许',
+  approvalDeny: '拒绝',
+  approvalResolved: '已处理',
+  questionSubmit: '提交回答',
+  questionSubmitted: '已回答',
+  composerPlaceholder: '给 Agent 发消息…',
+  composerSend: '发送',
+  composerQueue: '排队',
+  composerStop: '停止',
+  queuedLabel: '排队中',
+  contextLabel: '上下文',
+
+  hostsTitle: '电脑',
+  addComputer: '添加电脑',
+  connectionDirect: '局域网直连',
+  connectionRelay: '端到端加密中继',
+  connectionOffline: '离线',
+  unpairHost: '解除配对',
+
+  botsSubtitle: '跨电脑统筹的 Kettu Bots 与外部消息渠道。',
+  artifactsSubtitle: '会话生成的沙箱交互页面、文档与画布。',
+  usageSubtitle: '已连接电脑的实时套餐额度与 Token 消耗概览。',
+  planLimitsHeader: '套餐额度',
+  resetsInPrefix: '重置倒计时 ',
+
+  settingsAppearance: '外观',
+  themeSystem: '跟随系统',
+  themeLight: '浅色',
+  themeDark: '深色',
+  settingsLanguage: '语言',
+  settingsTextSize: '字体大小',
+  settingsConnection: '连接与隐私',
+  settingsRelayUrl: '中继服务器',
+  settingsOfflineDemo: '离线演示模式',
+  settingsAbout: '关于 Kettu 鸿蒙版',
+  settingsEncryptionNote: 'Noise_IK / IKpsk1 端到端加密 · AGPL-3.0 开源',
+};
+
+export function stringsFor(lang: AppLanguage): KettuStrings {
+  return lang === 'zh-CN' ? ZH_STRINGS : EN_STRINGS;
+}
