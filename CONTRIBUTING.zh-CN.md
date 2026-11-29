@@ -1,0 +1,48 @@
+# Kettu for HarmonyOS 社区贡献指南
+
+感谢你参与共建 **Kettu 鸿蒙原生客户端**！本仓库采用**社区共建运营模式**：由 Kettu 官方提供经过字节级验证的端到端加密协议库（`@kettu/kit`）与 ArkUI MVP 基座，持续的鸿蒙真机适配、功能补齐与应用市场上架欢迎所有鸿蒙开发者共同推进。
+
+## 如何开始
+
+1. 前往 [Issues](https://github.com/KettuAI/harmonyos/issues)，查看带有 [`good first issue`](https://github.com/KettuAI/harmonyos/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/KettuAI/harmonyos/labels/help%20wanted) 标签的任务。
+2. 在对应 Issue 下留言认领，避免重复开发。
+3. Fork 本仓库，新建功能分支开发，完成后向 `main` 提交 Pull Request。
+
+## 对照参考仓库
+
+移植页面、交互逻辑或主机 RPC 协议时，可直接参考以下已开源仓库保持体验一致：
+
+- **UI 与信息架构基准**：[`KettuAI/ios`](https://github.com/KettuAI/ios)（`Kettu/` 与 `Packages/KettuKit/`）
+- **Android 原生移植参考**：[`KettuAI/android`](https://github.com/KettuAI/android)（`kettu-kit/` 与 `app/`）
+- **桌面主机端与底层协议**：[`KettuAI/Kettu`](https://github.com/KettuAI/Kettu)（`src/shared/remote/`）
+
+## 本地验证要求
+
+### 1. 协议与模型单测（每次 PR 必跑）
+
+```sh
+npm test --prefix kettu_kit
+```
+
+请确保全部 4 套共享协议测试向量（`noise-vectors.json`、`pair-code-vectors.json`、`relay-vectors.json`、`push-vectors.json`）全部通过。
+
+### 2. HarmonyOS HAP 构建（修改 `entry/` 或系统 Kit 时）
+
+使用 **DevEco Studio 5.0+（API 12+）** 打开仓库编译，或运行命令行：
+
+```sh
+ohpm install --all
+hvigorw assembleHap --mode module -p module=entry@default -p product=default
+```
+
+涉及 UI 改动的 PR，建议附上鸿蒙模拟器或真机的截图 / 录屏，方便其他社区成员评审。
+
+## 编码与协作规范
+
+- **ArkTS 严格模式**：在 `kettu_kit/src/main/ets/` 中避免使用 `any`、未声明接口的对象字面量以及 Node / DOM 全局变量，保证同一份核心代码在鸿蒙运行时与 Node CI 均可零改动运行。
+- **注释与提交规范**：源码注释与 Commit Message（遵循 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/)）请使用英文；Issue 和 PR 描述中英文皆可。用户可见文案请同步维护中英双语（`entry/src/main/ets/theme/Strings.ets`）。
+- **许可证与签名安全**：本项目基于 **AGPL-3.0** + [LICENSE-EXCEPTION](./LICENSE-EXCEPTION) 开源。引入第三方 ohpm 依赖前请确认许可证兼容；严禁提交 `.p12`、`.p7b`、`.cer` 签名文件或 AppGallery Connect 密钥。
+
+## 成为核心维护者（Maintainer）
+
+只要你在本仓库持续提交高质量 PR、帮助打通 DevEco 真机编译或主导 Batch 2 / Batch 3 任一模块，欢迎在 Issue 或 Kettu 社区群联系我们，直接成为仓库核心 Maintainer 共同管理项目！

@@ -10,7 +10,9 @@
 </h1>
 
 <p>
-  <a href="#当前进度"><img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-HarmonyOS%20NEXT%20(API%2012%2B)-2563eb?style=flat-square&labelColor=3f3f46" alt="支持 HarmonyOS NEXT API 12+"></a>
+  <a href="https://github.com/KettuAI/harmonyos/actions/workflows/kit-tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/KettuAI/harmonyos/kit-tests.yml?branch=main&label=kettu_kit%20CI&style=flat-square&labelColor=3f3f46" alt="kettu_kit CI"></a>
+  <a href="https://github.com/KettuAI/harmonyos/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22"><img src="https://img.shields.io/badge/%E7%A4%BE%E5%8C%BA%E5%85%B1%E5%BB%BA-%E6%8B%9B%E5%8B%9F%E7%BB%B4%E6%8A%A4%E8%80%85-fa5615?style=flat-square&labelColor=3f3f46" alt="社区共建，招募维护者"></a>
+  <a href="#共建路线图"><img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-HarmonyOS%20NEXT%20(API%2012%2B)-2563eb?style=flat-square&labelColor=3f3f46" alt="支持 HarmonyOS NEXT API 12+"></a>
   <a href="./docs/development.md"><img src="https://img.shields.io/badge/%E6%8A%80%E6%9C%AF%E6%A0%88-ArkTS%20%7C%20ArkUI-0f766e?style=flat-square&labelColor=3f3f46" alt="ArkTS 与 ArkUI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-71717a?style=flat-square&labelColor=3f3f46" alt="AGPL-3.0 开源许可证"></a>
 </p>
@@ -18,16 +20,17 @@
 <h3>颜值也是生产力。</h3>
 
 <p>
-  <b>Kettu</b> 纯血鸿蒙原生 ArkTS / ArkUI 移动客户端 —— 在鸿蒙手机与平板上随时连接你电脑里的<br>
+  社区共建的 <b>Kettu</b> 纯血鸿蒙原生 ArkTS / ArkUI 客户端 —— 在鸿蒙手机与平板上随时连接你电脑里的<br>
   <b>Claude Code</b>、<b>Codex</b>、<b>OpenCode</b>、<b>Pi</b> 等 48 款编码 Agent，全程端到端加密。
 </p>
 
 <p>
+  <a href="./CONTRIBUTING.zh-CN.md"><b>参与共建与认领任务</b></a> ·
+  <a href="https://github.com/KettuAI/harmonyos/issues">任务列表</a> ·
   <a href="https://github.com/KettuAI/Kettu">桌面端</a> ·
   <a href="https://github.com/KettuAI/ios">iOS 版</a> ·
   <a href="https://github.com/KettuAI/android">Android 版</a> ·
   <a href="https://www.kettu.sh/zh-CN/">官网</a> ·
-  <a href="https://www.kettu.sh/zh-CN/docs/">文档</a> ·
   <a href="https://github.com/KettuAI/relay">自建中继</a> ·
   <a href="https://kettu.sh/discord">Discord</a> ·
   <a href="https://t.me/KettuAI">Telegram 群</a> ·
@@ -44,56 +47,89 @@
   </picture>
 </p>
 
-<a id="当前进度"></a>
+> [!IMPORTANT]
+> **社区驱动项目 —— 诚邀鸿蒙开发者共建与维护！**
+>
+> Kettu 团队已为本仓库完成经过字节级验证的端到端加密协议核心库（`@kettu/kit`，已通过全部 4 套共享协议测试向量）以及对标 [**KettuAI/ios**](https://github.com/KettuAI/ios) 的原生 ArkUI MVP 骨架。接下来的 DevEco 真机编译调通、全功能补齐及华为应用市场（AppGallery）发布将**开放给鸿蒙社区共同运营与维护**。
+>
+> 欢迎前往 [`help wanted`](https://github.com/KettuAI/harmonyos/labels/help%20wanted) 或 [`good first issue`](https://github.com/KettuAI/harmonyos/labels/good%20first%20issue) 认领任务，并阅读 [贡献指南（CONTRIBUTING.zh-CN.md）](./CONTRIBUTING.zh-CN.md)！持续活跃的贡献者将直接获邀成为本仓库核心 Maintainer。
 
-## 当前进度
+## 已有基座一览
 
-Kettu for HarmonyOS（`sh.kettu.harmonyos`）是官方开源的纯血鸿蒙原生客户端，整体架构与体验严格对齐 [Kettu for iOS](https://github.com/KettuAI/ios)，基于 **HarmonyOS NEXT（API 12 / HarmonyOS 5.0+）** Stage 模型与 ArkTS / ArkUI 构建。
+Kettu for HarmonyOS（`sh.kettu.harmonyos`）面向 **HarmonyOS NEXT（API 12 / HarmonyOS 5.0+）** Stage 模型，分层结构严格对齐 [Kettu for iOS](https://github.com/KettuAI/ios) 与 [Kettu for Android](https://github.com/KettuAI/android)。
 
-- **已完成（核心协议库 + MVP 核心页面）**：
-  - `@kettu/kit` HAR 共享核心库：完整实现 **Noise_IK / IKpsk1** 端到端认证加密、填充加密通道分帧、v1/v2/v3 二维码与链接配对码编解码、单机/批量 6 位发现校验码、中继协议解析与 Ed25519 签名校验、离线推送密文信封拆包、代码语法高亮、线程流式补丁归约器与收件箱排序 —— 已通过 Kettu 全部 4 套共享协议测试向量校验。
-  - 原生 ArkUI `entry` HAP 应用：1:1 移植 Kettu 深浅色视觉令牌、中英文即时切换、手机底部标签栏与平板/折叠屏分栏自适应、欢迎页与扫码/粘贴链接配对流程、多主机聚合「待你处理」收件箱、流式会话详情页（内联权限审批、结构化问答卡片、语法高亮代码 Diff）、桌面级底部输入托盘 Composer、主机管理页、设置页与内置离线演示模式。
-- **后续分批补齐（详见 [docs/architecture.md](./docs/architecture.md)）**：
-  - 第二批：完整 Bots 协调工作台、可视化 Workflows 流程图、项目文件浏览与 Git Diff 变更面板、交互式 VT100 终端与远程设备预览。
-  - 第三批：ArkWeb 沙箱 Artifacts 查看器、定时例程 Routines、完整用量图表、华为 Push Kit 端到端推送、服务卡片（FormExtensionAbility）与系统分享扩展。
+### `@kettu/kit` HAR —— 已验证的协议与加密核心
+
+纯 ArkTS 兼容实现，零 Node.js / 浏览器全局依赖，CI 已全量通过 4 套 Kettu 共享协议测试向量：
+
+- **端到端认证加密**：`Noise_IK_25519_AESGCM_SHA256` 与 `Noise_IKpsk1_25519_AESGCM_SHA256` 握手与传输加密（`noise-vectors.json`）
+- **填充加密通道**：256 B – 65,519 B 长度分桶填充、大消息分片重组、控制消息高优队列与自动前向保密 rekey
+- **配对与发现**：v1（局域网直连）、v2（中继）、v3（证书固定自建中继）配对码编解码 + 6 位单机/批量校验码（`pair-code-vectors.json`）
+- **中继与加密推送**：中继协议解析、Ed25519 挑战签名校验、可信域名验证（`relay-vectors.json`）以及端到端推送信封拆包（`push-vectors.json`）
+- **鸿蒙系统适配层**：`@kit.CryptoArchitectureKit` 密码原语适配与 `@kit.NetworkKit` TCP / WebSocket 传输适配
+- **会话状态与高亮**：流式补丁归约器 `ThreadReducer`、「待你处理」排序 `InboxSort`、多语言代码高亮 `CodeHighlighter` 与离线演示数据 `DemoFixtures`
+
+### `entry` HAP —— 原生 ArkUI 核心 MVP
+
+- **视觉与多语言**：1:1 移植自 `KettuAI/ios` 的深浅色语义色彩令牌、7 档字号缩放、中英文即时切换
+- **多端自适应**：手机 4-Tab 底部导航（会话 / Bots / Artifacts / 用量）与平板/折叠屏分栏布局（`>= 720vp`）
+- **核心页面**：欢迎引导页、扫码（`@kit.ScanKit`）与链接粘贴配对（含 6 位校验码）、跨电脑聚合「待你处理」收件箱、流式会话详情页（内联权限审批、结构化问答卡片、语法高亮 Diff）、桌面级输入托盘 Composer、电脑管理页、设置页与内置 **离线演示模式**
+
+<a id="共建路线图"></a>
+
+## 共建路线图与可认领模块
+
+所有交互细节与线协议均可直接参考已开源的 [KettuAI/ios](https://github.com/KettuAI/ios) 与 [KettuAI/android](https://github.com/KettuAI/android)。
+
+| 阶段 | 模块内容 | 状态 |
+| :--- | :--- | :--- |
+| **第一批 —— 核心基座与 MVP** | `@kettu/kit` 协议核心 + 4 套共享向量测试 + ArkUI 主题与核心页面 | 已完成（协议 CI 全绿） |
+| **里程碑 1.5 —— DevEco 首次编译与实机联调** | 使用 DevEco Studio 5.0+ 完成首次 `.hap` 编译、修复 ArkTS 严格编译细节、接通真实 `HostClient` RPC 与电脑端实机配对 | **诚邀认领** |
+| **第二批 —— 完整移动端工作台** | 完整 **Bots** 协调工作台、**Workflows** 流程图、项目 **Files** 浏览、**Git 变更**、VT100 **终端**与新建会话向导 | **诚邀认领** |
+| **第三批 —— 鸿蒙生态深度集成** | **ArkWeb** 沙箱 Artifacts、定时 **例程（Routines）**、**用量**统计图表、**华为 Push Kit** 端到端推送、**服务卡片（FormExtensionAbility）**与系统分享 | **诚邀认领** |
 
 ## 隐私与端到端加密
 
 - **本地优先、零遥测**：你的会话、代码、文件与 Agent 凭据始终保存在你自己的电脑上。
-- **全程端到端加密**：`@kettu/kit` 完整实现 `Noise_IK_25519_AESGCM_SHA256` 与 `Noise_IKpsk1_25519_AESGCM_SHA256`，无论是局域网 / VPN 直连还是通过中继转发，中继节点都只能看到无法解密的密文。
-- **自主可控、免账号直连**：设备私钥保存在本机，每台电脑须经 6 位校验码确认后才会放行；支持局域网免账号直连、官方多区域中继，或无缝接入你自己的开源自建中继 [`KettuAI/relay`](https://github.com/KettuAI/relay)。
+- **全程端到端加密**：所有远程通信均采用 Noise_IK / IKpsk1 认证加密，中继服务器仅转发密文、无法解密任何内容。
+- **局域网免账号直连**：支持 Wi-Fi / Tailscale 免账号直连、官方中继，或接入你自己的开源自建中继 [`KettuAI/relay`](https://github.com/KettuAI/relay)。
 
-## 源码构建与开发
+## 快速开始
 
-编译与运行 `.hap` 安装包需要 **DevEco Studio 5.0+**（**HarmonyOS SDK API 12+**）；运行 `@kettu/kit` 核心协议与测试向量验证仅需 **Node.js 22+**。
+### 1. 运行 `@kettu/kit` 核心测试（仅需 Node.js 22+，无需安装 DevEco Studio）
 
 ```sh
-# 运行 @kettu/kit 协议、加密、中继、推送、配对与状态归约测试
 npm test --prefix kettu_kit
-
-# 编译鸿蒙 HAP（需本机安装 DevEco Studio 或 HarmonyOS Command Line Tools）
-ohpm install --all
-hvigorw assembleHap
 ```
 
-详细环境配置、离线演示模式说明见 [docs/development.md](./docs/development.md)，iOS 到 HarmonyOS 的模块对照与移植路线图见 [docs/architecture.md](./docs/architecture.md)。
+### 2. 编译运行鸿蒙 HAP（需 DevEco Studio 5.0+ / API 12+）
+
+直接使用 **DevEco Studio 5.0+** 打开本仓库根目录，或使用 HarmonyOS 命令行工具构建：
+
+```sh
+ohpm install --all
+hvigorw assembleHap --mode module -p module=entry@default -p product=default
+```
+
+更多说明见 [开发指南（docs/development.md）](./docs/development.md)、[iOS 对照架构文档（docs/architecture.md）](./docs/architecture.md) 以及 [社区贡献指南（CONTRIBUTING.zh-CN.md）](./CONTRIBUTING.zh-CN.md)。
 
 ## 开源生态
 
-| 仓库                                                                | 说明                                                                 |
-| :------------------------------------------------------------------ | :------------------------------------------------------------------- |
-| [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)               | 桌面工作台（macOS、Windows、Linux）、服务端无头 Daemon 与 Web 客户端 |
-| [**KettuAI/ios**](https://github.com/KettuAI/ios)                   | 原生 SwiftUI iPhone & iPad 应用（iOS 18+）                           |
-| [**KettuAI/android**](https://github.com/KettuAI/android)           | 原生 Kotlin & Jetpack Compose Android 应用（Android 8.0+）           |
-| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos)       | 纯血鸿蒙原生 ArkTS & ArkUI 应用（HarmonyOS NEXT API 12+）—— _本仓库_ |
-| [**KettuAI/relay**](https://github.com/KettuAI/relay)               | 轻量级 Go 自建中继服务（`kettu-relay`），用于端到端加密远程连接      |
-| [**KettuAI/plugins**](https://github.com/KettuAI/plugins)           | 发布于 Kettu Marketplace（`@kettu-labs`）的官方沙箱插件源码          |
-| [**KettuAI/workflows**](https://github.com/KettuAI/workflows)       | 发布于 Kettu Marketplace 的官方多 Agent 工作流模板                   |
-| [**KettuAI/themes**](https://github.com/KettuAI/themes)             | 官方与社区配色主题库                                                 |
+| 仓库                                                                | 说明                                                                     |
+| :------------------------------------------------------------------ | :----------------------------------------------------------------------- |
+| [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)               | 桌面工作台（macOS、Windows、Linux）、服务端无头 Daemon 与 Web 客户端     |
+| [**KettuAI/ios**](https://github.com/KettuAI/ios)                   | 原生 SwiftUI iPhone & iPad 应用（iOS 18+）                               |
+| [**KettuAI/android**](https://github.com/KettuAI/android)           | 原生 Kotlin & Jetpack Compose Android 应用（Android 8.0+）               |
+| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos)       | 社区共建纯血鸿蒙原生 ArkTS & ArkUI 应用（HarmonyOS NEXT）—— _本仓库_     |
+| [**KettuAI/relay**](https://github.com/KettuAI/relay)               | 轻量级 Go 自建中继服务（`kettu-relay`），用于端到端加密远程连接          |
+| [**KettuAI/plugins**](https://github.com/KettuAI/plugins)           | 发布于 Kettu Marketplace（`@kettu-labs`）的官方沙箱插件源码              |
+| [**KettuAI/workflows**](https://github.com/KettuAI/workflows)       | 发布于 Kettu Marketplace 的官方多 Agent 工作流模板                       |
+| [**KettuAI/themes**](https://github.com/KettuAI/themes)             | 官方与社区配色主题库                                                     |
 
 ## 社区与参与贡献
 
-- **欢迎共建**：诚邀鸿蒙开发者共同参与建设！欢迎用任意语言提交 [Issue](https://github.com/KettuAI/harmonyos/issues/new) 或 Pull Request。
+- **贡献指南**：请阅读 [CONTRIBUTING.zh-CN.md](./CONTRIBUTING.zh-CN.md)（[English](./CONTRIBUTING.md)）了解如何认领 Issue、提交 PR 或申请成为仓库维护者。
+- **问题与建议**：欢迎用任意语言提交 [Issue](https://github.com/KettuAI/harmonyos/issues/new/choose)。
 - **用户交流群**：加入 [Discord（`kettu.sh/discord`）](https://kettu.sh/discord)、[Telegram 群（`@KettuAI`）](https://t.me/KettuAI)，或访问 [kettu.sh/zh-CN/community](https://www.kettu.sh/zh-CN/community/) 获取最新微信交流群二维码。
 - **安全漏洞**：请按 [SECURITY.md](./SECURITY.md) 私密上报。
 
