@@ -28,6 +28,28 @@ export interface KettuStrings {
   pairCodeHint: string;
   pairDone: string;
 
+  // Onboarding (Kettu for Android WelcomeScreen)
+  onbWelcomeTitle: string;
+  onbWelcomeSubtitle: string;
+  onbAnyNetwork: string;
+  onbEncrypted: string;
+  onbSignIn: string;
+  onbSignInUnavailable: string;
+  onbContinueLocal: string;
+  onbFooter: string;
+  onbGreeting: string;
+  languageSystem: string;
+  onbRemoteAccess: string;
+  onbPairTitle: string;
+  onbPairBody: string;
+  onbScanCode: string;
+  onbPasteLink: string;
+  onbPaste: string;
+  onbPairComputer: string;
+  onbSkip: string;
+  onbLocalNoPush: string;
+  onbInvalidCode: string;
+
   // Inbox
   searchPlaceholder: string;
   allComputers: string;
@@ -78,6 +100,78 @@ export interface KettuStrings {
   settingsOfflineDemo: string;
   settingsAbout: string;
   settingsEncryptionNote: string;
+
+  // Home shell & You screen (Kettu for Android HomeScreen / YouScreen)
+  greetMorning: string;
+  greetAfternoon: string;
+  greetEvening: string;
+  greetLate: string;
+  homeNeedYou: string;
+  homeRunning: string;
+  homeReady: string;
+  homeNothing: string;
+  homeNoSessions: string;
+  homeNoComputers: string;
+  homeAllCount: string;
+  homeNoProject: string;
+  homeConnectFirst: string;
+  homeConnectFirstBody: string;
+  homeNow: string;
+  homeMinutes: string;
+  homeDays: string;
+  homeHoursAgo: string;
+  navOverview: string;
+  navSearch: string;
+  navAccount: string;
+  newSessionSoon: string;
+  youTitle: string;
+  youSignInTitle: string;
+  youSignInBody: string;
+  youSignInButton: string;
+  youLocalMode: string;
+  youStarLead: string;
+  youStarAccent: string;
+  youStarButton: string;
+  youComputers: string;
+  youAddComputer: string;
+  youThisDevice: string;
+  youName: string;
+  youNotifications: string;
+  youAppIcon: string;
+  youSecurity: string;
+  youStorage: string;
+  youConnection: string;
+  youRelay: string;
+  youNeedsAccount: string;
+  youAboutSupport: string;
+  youReport: string;
+  youHelp: string;
+  youWhatsNew: string;
+  youAbout: string;
+  youColorMode: string;
+  youOn: string;
+  youOff: string;
+
+  // Device name dialog & About page (Kettu for Android EditDeviceNameDialog / AboutSettingsSubScreen)
+  deviceNameDialogTitle: string;
+  deviceNameDialogHint: string;
+  deviceNameUpdated: string;
+  actionSave: string;
+  actionCancel: string;
+  actionDone: string;
+  actionCopied: string;
+  aboutTitle: string;
+  aboutAppLine: string;
+  aboutSoftwareUpdate: string;
+  aboutUpToDate: string;
+  aboutUpToDateHint: string;
+  aboutWebsite: string;
+  aboutPrivacy: string;
+  aboutLicenses: string;
+  aboutTrademarkNote: string;
+  aboutDiagnostics: string;
+  aboutDiagnosticsNote: string;
+  aboutCopyDiagnostics: string;
 }
 
 const EN_STRINGS: KettuStrings = {
@@ -104,6 +198,26 @@ const EN_STRINGS: KettuStrings = {
   pairVerifying: 'Confirm this 6-digit code on your computer',
   pairCodeHint: 'Noise IKpsk1 handshake verified. Approve this HarmonyOS device on your computer to finish pairing.',
   pairDone: 'Done',
+  onbWelcomeTitle: 'Welcome to Kettu',
+  onbWelcomeSubtitle: 'Claude Code, Codex and the other agents on your computers, wherever you are.',
+  onbAnyNetwork: 'Any network',
+  onbEncrypted: 'End-to-end encrypted',
+  onbSignIn: 'Sign in',
+  onbSignInUnavailable: "Account sign-in isn't available on HarmonyOS yet. Continue without an account to pair directly.",
+  onbContinueLocal: 'Continue without an account',
+  onbFooter: 'Free and open source. Your code stays with you.',
+  onbGreeting: "Hi, I'm Kettu",
+  languageSystem: 'System',
+  onbRemoteAccess: 'Settings › Remote access',
+  onbPairTitle: 'Pair your computer',
+  onbPairBody: 'Open Settings › Remote access › Add device on your computer (or run kettu pair on a server), then scan the QR code or paste the link.',
+  onbScanCode: 'Scan code',
+  onbPasteLink: 'Paste a pairing link',
+  onbPaste: 'Paste',
+  onbPairComputer: 'Pair computer',
+  onbSkip: 'Skip for now',
+  onbLocalNoPush: 'Without an account there are no push notifications; you see what needs you when you open Kettu.',
+  onbInvalidCode: 'Not a valid Kettu pairing code',
 
   searchPlaceholder: 'Search sessions, projects, computers…',
   allComputers: 'All computers',
@@ -150,12 +264,82 @@ const EN_STRINGS: KettuStrings = {
   settingsOfflineDemo: 'Offline demo mode',
   settingsAbout: 'About Kettu for HarmonyOS',
   settingsEncryptionNote: 'Noise_IK / IKpsk1 end-to-end encryption · AGPL-3.0 open source',
+
+  greetMorning: 'Good morning',
+  greetAfternoon: 'Good afternoon',
+  greetEvening: 'Good evening',
+  greetLate: 'Up late',
+  homeNeedYou: '%d need you',
+  homeRunning: '%d running',
+  homeReady: '%d ready',
+  homeNothing: 'Nothing needs you here',
+  homeNoSessions: 'No sessions yet',
+  homeNoComputers: 'No computers yet',
+  homeAllCount: 'All %d',
+  homeNoProject: 'No project',
+  homeConnectFirst: 'Connect your first computer',
+  homeConnectFirstBody: 'Pair a Mac, Windows or Linux computer running Kettu.',
+  homeNow: 'Now',
+  homeMinutes: '%d min',
+  homeDays: '%d d',
+  homeHoursAgo: '%d h',
+  navOverview: 'Overview',
+  navSearch: 'Search',
+  navAccount: 'Account',
+  newSessionSoon: 'New sessions from the phone are coming soon.',
+  youTitle: 'You',
+  youSignInTitle: 'Sign in to Kettu',
+  youSignInBody: 'Reach your computers from any network, and hear from them when an agent needs you.',
+  youSignInButton: 'Sign in with Kettu',
+  youLocalMode: 'Local',
+  youStarLead: 'If you like Kettu, ',
+  youStarAccent: 'give it a star.',
+  youStarButton: 'Star Kettu on GitHub',
+  youComputers: 'Computers',
+  youAddComputer: 'Add a computer…',
+  youThisDevice: 'This device',
+  youName: 'Name',
+  youNotifications: 'Notifications',
+  youAppIcon: 'App icon',
+  youSecurity: 'Security',
+  youStorage: 'Storage',
+  youConnection: 'Connection',
+  youRelay: 'Relay',
+  youNeedsAccount: 'Needs an account',
+  youAboutSupport: 'About & Support',
+  youReport: 'Report a problem',
+  youHelp: 'Help',
+  youWhatsNew: "What's new",
+  youAbout: 'About Kettu',
+  youColorMode: 'Color mode',
+  youOn: 'On',
+  youOff: 'Off',
+
+  deviceNameDialogTitle: 'Device name',
+  deviceNameDialogHint: 'Computers you pair with from now on will display this name.',
+  deviceNameUpdated: 'Device name updated',
+  actionSave: 'Save',
+  actionCancel: 'Cancel',
+  actionDone: 'Done',
+  actionCopied: 'Copied',
+  aboutTitle: 'About',
+  aboutAppLine: 'Kettu for HarmonyOS',
+  aboutSoftwareUpdate: 'Software Update',
+  aboutUpToDate: 'Up to date',
+  aboutUpToDateHint: '%s is the latest release. Tap to recheck.',
+  aboutWebsite: 'Website',
+  aboutPrivacy: 'Privacy',
+  aboutLicenses: 'Open source licenses',
+  aboutTrademarkNote: 'Agent names and marks are trademarks of their respective owners.',
+  aboutDiagnostics: 'Diagnostics',
+  aboutDiagnosticsNote: 'Includes app version, device model, and connection mode only—never keys or session contents.',
+  aboutCopyDiagnostics: 'Copy diagnostic info',
 };
 
 const ZH_STRINGS: KettuStrings = {
   tabSessions: '会话',
   tabBots: 'Bots',
-  tabArtifacts: 'Artifacts',
+  tabArtifacts: '产物',
   tabUsage: '用量',
   navHosts: '电脑',
   navSettings: '设置',
@@ -176,9 +360,29 @@ const ZH_STRINGS: KettuStrings = {
   pairVerifying: '请在电脑上核对 6 位校验码',
   pairCodeHint: '已完成 Noise IKpsk1 加密握手。请在电脑端确认放行这台鸿蒙设备。',
   pairDone: '完成',
+  onbWelcomeTitle: '欢迎使用 Kettu',
+  onbWelcomeSubtitle: '你电脑上的 Claude Code、Codex 和别的智能体，在哪都能用。',
+  onbAnyNetwork: '任何网络',
+  onbEncrypted: '端到端加密',
+  onbSignIn: '登录',
+  onbSignInUnavailable: '鸿蒙版暂不支持账号登录，请先「不登录账号继续」直接配对。',
+  onbContinueLocal: '不登录账号继续',
+  onbFooter: '免费、开源，你的代码留在你那里。',
+  onbGreeting: '你好，我是 Kettu',
+  languageSystem: '跟随系统',
+  onbRemoteAccess: '设置 › 远程访问',
+  onbPairTitle: '配对你的电脑',
+  onbPairBody: '在电脑上打开「设置 › 远程访问 › 添加设备」（或在服务器运行 kettu pair），然后扫描二维码或粘贴链接。',
+  onbScanCode: '扫码',
+  onbPasteLink: '粘贴配对链接',
+  onbPaste: '粘贴',
+  onbPairComputer: '配对电脑',
+  onbSkip: '以后再说',
+  onbLocalNoPush: '不登录账号时无法收到推送通知，打开 Kettu 后可查看待处理事项。',
+  onbInvalidCode: '不是有效的 Kettu 配对码',
 
   searchPlaceholder: '搜索会话、项目或电脑…',
-  allComputers: '全部电脑',
+  allComputers: '所有电脑',
   sectionNeedsYou: '待你处理',
   sectionRunning: '运行中',
   sectionRecent: '最近',
@@ -222,6 +426,76 @@ const ZH_STRINGS: KettuStrings = {
   settingsOfflineDemo: '离线演示模式',
   settingsAbout: '关于 Kettu 鸿蒙版',
   settingsEncryptionNote: 'Noise_IK / IKpsk1 端到端加密 · AGPL-3.0 开源',
+
+  greetMorning: '早上好',
+  greetAfternoon: '下午好',
+  greetEvening: '晚上好',
+  greetLate: '夜深了',
+  homeNeedYou: '%d 个等你',
+  homeRunning: '%d 个运行中',
+  homeReady: '%d 个已就绪',
+  homeNothing: '这里没有需要你处理的',
+  homeNoSessions: '还没有会话',
+  homeNoComputers: '还没有电脑',
+  homeAllCount: '全部 %d',
+  homeNoProject: '无项目',
+  homeConnectFirst: '连接你的第一台电脑',
+  homeConnectFirstBody: '配对一台运行 Kettu 的 Mac、Windows 或 Linux 电脑。',
+  homeNow: '刚刚',
+  homeMinutes: '%d 分钟',
+  homeDays: '%d 天',
+  homeHoursAgo: '%d 小时',
+  navOverview: '总览',
+  navSearch: '搜索',
+  navAccount: '账号',
+  newSessionSoon: '鸿蒙版暂不支持从手机新建会话。',
+  youTitle: '你',
+  youSignInTitle: '登录 Kettu 账号',
+  youSignInBody: '在任何网络下都能连回你的电脑，并在智能体等你时收到通知。',
+  youSignInButton: '使用 Kettu 账号登录',
+  youLocalMode: '本地模式',
+  youStarLead: '如果你喜欢 Kettu，欢迎在 GitHub 上 ',
+  youStarAccent: '点一颗 Star。',
+  youStarButton: '在 GitHub 上 Star Kettu',
+  youComputers: '电脑',
+  youAddComputer: '添加电脑…',
+  youThisDevice: '这台设备',
+  youName: '名称',
+  youNotifications: '通知',
+  youAppIcon: 'App 图标',
+  youSecurity: '安全与生物锁',
+  youStorage: '存储',
+  youConnection: '连接',
+  youRelay: '中继',
+  youNeedsAccount: '需要账号',
+  youAboutSupport: '支持与关于',
+  youReport: '报告问题',
+  youHelp: '帮助',
+  youWhatsNew: '新功能',
+  youAbout: '关于 Kettu',
+  youColorMode: '颜色模式',
+  youOn: '开启',
+  youOff: '关闭',
+
+  deviceNameDialogTitle: '修改设备名称',
+  deviceNameDialogHint: '新配对的电脑将在设备列表中显示此名称。',
+  deviceNameUpdated: '设备名称已更新',
+  actionSave: '保存',
+  actionCancel: '取消',
+  actionDone: '完成',
+  actionCopied: '已复制',
+  aboutTitle: '关于',
+  aboutAppLine: 'Kettu 鸿蒙版',
+  aboutSoftwareUpdate: '软件更新',
+  aboutUpToDate: '已是最新版本',
+  aboutUpToDateHint: '当前为最新正式版 %s，点击重新检查',
+  aboutWebsite: '官方网站',
+  aboutPrivacy: '隐私',
+  aboutLicenses: '开源协议与致谢',
+  aboutTrademarkNote: '各智能体品牌名称与商标归其各自所有者所有。',
+  aboutDiagnostics: '诊断信息',
+  aboutDiagnosticsNote: '仅包含应用版本、系统型号与连接模式摘要，不含任何密钥或聊天内容。',
+  aboutCopyDiagnostics: '拷贝诊断信息',
 };
 
 export function stringsFor(lang: AppLanguage): KettuStrings {

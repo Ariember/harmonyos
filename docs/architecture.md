@@ -10,7 +10,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
 | Cryptography backend | Apple CryptoKit | `@kit.CryptoArchitectureKit` (runtime) / WebCrypto (CI & Node tests) |
 | Secure key storage | iOS Keychain | HarmonyOS HUKS (`@kit.UniversalKeystoreKit`) |
 | Direct & Relay transport | `NWConnection` + `URLSessionWebSocketTask` | `@kit.NetworkKit` (`socket.constructTCPSocketInstance` + `webSocket`) |
-| UI framework | SwiftUI | ArkUI declarative components (Stage model, API 12+) |
+| UI framework | SwiftUI | ArkUI declarative components (Stage model, API 23+) |
 | Navigation | `TabView` (iPhone) / `NavigationSplitView` (iPad) | `Tabs` (phone) / responsive `Navigation` split mode (tablet & foldable) |
 | QR scanning | `AVCaptureSession` | `@kit.ScanKit` (`scanBarcode`) |
 | Sandboxed HTML / Artifacts | `WKWebView` | `@kit.ArkWeb` (`Web` with restricted sandbox controller) |
@@ -32,16 +32,19 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - Multi-language syntax highlighter & streaming thread patch reducer
 - **Design System & Navigation (`entry`)**
   - Exact light & dark color palette ported from `ios/Kettu/Theme/Palette.swift`
-  - Scalable typography ramp & instant English / Simplified Chinese localization
+  - Scalable typography ramp (`KettuType`, bundled Source Serif 4 & JetBrains Mono) & instant English / Simplified Chinese / follow-system localization
+  - Hugeicons stroke icons (`KettuIcon`, drawn with `Path2D`) and agent marks generated from Kettu for Android by `tools/generate-android-assets.mjs`
+  - Edge-to-edge window: `EntryAbility` publishes the status / navigation bar insets to `AppStorage`, the onboarding draws under the status bar and other pages pad themselves
   - Adaptive phone 4-tab shell (`Sessions`, `Bots`, `Artifacts`, `Usage`) + floating New Session action, matching `ios/Kettu/Main/MainView.swift`
   - Tablet/foldable split layout (`>= 720vp` width)
 - **Core Workflows (`entry`)**
-  - First-run Welcome view + QR / link / manual Pairing sheet with 6-digit verification code display
-  - Multi-computer Sessions Inbox (`Needs you` priority section, active runs, recent sessions, host filter, search)
+  - First-run onboarding ported 1:1 from Kettu for Android `WelcomeScreen` (snow stage, fox and agent tiles, language pill, Sign in / Continue without an account, then *Pair your computer* with QR scan and pasted link) + Pairing sheet with 6-digit verification code display. Account sign-in is not available on HarmonyOS yet, so *Sign in* shows a notice and the local path is used.
+  - The phone shell uses HdsNavigation for account, computer scope, Overview and Search. HdsTabs renders the floating tab bar and compose button with the system immersive material at the device-adaptive level.
+  - Multi-computer Sessions home ported from `HomeScreen` (greeting and status line, Bots card, `Needs you` / Running / Recent groups with sticky headers, host filter, search)
   - Live Session Thread with streaming replies, folded tool steps, unified code diffs, inline Permission Approval cards, and Structured Question cards
   - Desktop-grade Composer tray (model, reasoning effort, permission mode, context ring, send / queue / stop)
   - Hosts list & status view (direct LAN / relay transport indicators, latency, add/unpair)
-  - Settings page (theme, language, text size, relay preferences, offline demo toggle, about)
+  - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection with the offline demo toggle, About & Support) with Appearance (color mode, text size) and Language sub pages
 
 ### Batch 2 — Full Session Workbench & Agents (Planned)
 
