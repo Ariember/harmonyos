@@ -2,9 +2,10 @@ import type { X25519KeyPair } from '../crypto/Primitives';
 import type { TransportDialer } from '../transport/Transport';
 import type { ChannelCompression } from './Channel';
 import { ChannelMessageTooLarge } from './Channel';
-import { HostClosedError, HostConnection } from './HostConnection';
+import { HostClosedError, HostConnection, HostUploadError } from './HostConnection';
 import type { LiveHostOptions, PairedHost } from './HostConnection';
 import type { ResumeRequest } from './ProtocolTypes';
+import { MAX_UPLOAD_BYTES } from './ProtocolTypes';
 
 export type HostSignal = 'connecting' | 'connected' | 'reconnecting' | 'offline' | 'unreachable';
 
@@ -16,6 +17,7 @@ export interface HostLinkCallbacks {
 
 interface LinkRequest {
   message: Record<string, unknown>;
+  upload?: Uint8Array;
   wire: number;
   sentOn: HostConnection | null;
   resolve(): void;
@@ -35,6 +37,7 @@ export class HostLink {
   private requests: Map<number, LinkRequest> = new Map();
   private inFlight: Map<number, number> = new Map();
   private nextWire: number = 1;
+  private nextUploadStream: number = 1;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private attemptTimer: ReturnType<typeof setTimeout> | undefined;
   private signalTimer: ReturnType<typeof setTimeout> | undefined;
@@ -62,14 +65,20 @@ export class HostLink {
     this.dial();
   }
 
-  async send(raw: string): Promise<void> {
+  get carriesBytes(): boolean {
+    return this.welcomed && this.connection?.carriesBytes === true;
+  }
+
+  async send(raw: string, upload?: Uint8Array): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');
     const id = message.id;
     if (message.type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
       this.requests.has(id)) throw new Error('Invalid host request');
     if (this.stopped || this.signal === 'offline' || this.signal === 'unreachable') throw new Error('offline');
+    if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
     return new Promise<void>((resolve, reject): void => {
-      this.requests.set(id, { message, wire: 0, sentOn: null, resolve, reject });
+      this.requests.set(id, { message, upload: upload?.slice(), wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
   }
@@ -132,7 +141,9 @@ export class HostLink {
     const relayCount = (host.relay?.urls.length ?? 0) + (host.relay?.own === undefined ? 0 : 1);
     this.attemptTimer = setTimeout((): void => link.disconnect(new Error('Connection attempt timed out')),
       10000 + Math.max(0, relayCount - 1) * 2000);
-    void link.connect(host, key, { resume: this.resume, cellularOnly: this.cellularOnly }).then((next: PairedHost): void => {
+    void link.connect(host, key, {
+      resume: this.resume, nextUploadStream: this.nextUploadStream, cellularOnly: this.cellularOnly,
+    }).then((next: PairedHost): void => {
       if (this.connection !== link) return;
       clearTimeout(this.attemptTimer);
       clearTimeout(this.resumeTimer);
@@ -190,9 +201,10 @@ export class HostLink {
         this.inFlight.set(request.wire, id);
         const message: Record<string, unknown> = { ...request.message, id: request.wire };
         try {
-          await link.send(JSON.stringify(message));
+          await link.send(JSON.stringify(message), request.upload);
         } catch (error) {
-          if (!(error instanceof ChannelMessageTooLarge)) throw error;
+          if (this.connection !== link) break;
+          if (!(error instanceof ChannelMessageTooLarge) && !(error instanceof HostUploadError)) throw error;
           this.requests.delete(id);
           this.inFlight.delete(request.wire);
           request.reject(error);
@@ -224,6 +236,7 @@ export class HostLink {
       }
     } else if (wasOnline) {
       this.resume = link.resumeCursor;
+      this.nextUploadStream = link.nextUploadStream;
       if (this.resume === undefined) this.endSession();
       else {
         const retention = this.foreground ? 60000 : 300000;
@@ -274,6 +287,7 @@ export class HostLink {
     clearTimeout(this.resumeTimer);
     this.resumeExpiresAt = 0;
     this.resume = undefined;
+    this.nextUploadStream = 1;
     this.failRequests('host_restarted', true);
   }
 

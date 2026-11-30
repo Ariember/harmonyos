@@ -244,7 +244,7 @@ struct Index {
         });
       } else if (this.overlayRoute === 'create') {
         NewSessionPage({
-          store: this.store, palette: this.palette(), strings: this.strings(),
+          hosts: this.store.hosts, store: this.store, palette: this.palette(), strings: this.strings(),
           isDark: this.isDark(), topInset: this.topInset,
           onBack: () => { this.overlayRoute = 'none'; },
           onCreated: (id: string) => {

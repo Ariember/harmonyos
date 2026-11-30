@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
+import { OptimisticSend } from '../../../entry/src/main/ets/state/OptimisticSend.ts';
+import { ConversationRows } from '../main/ets/model/Conversation.ts';
 
 const summary = (changes = {}) => ({
   id: 'session-1', agentId: 'codex', projectPath: 'E:\\code\\project',
@@ -13,6 +15,11 @@ const event = (client, value) => client.receive({ type: 'event', event: value })
 const patches = (client, seq, values, extra = {}) => event(client, {
   type: 'session.patches', batch: { sessionId: 'session-1', seq, patches: values, ...extra },
 });
+const attachment = (changes = {}) => ({
+  id: 'attachment-1', type: 'image', name: 'photo.png', mimeType: 'image/png', size: 3,
+  thumb: 'data:image/png;base64,YWJj', ...changes,
+});
+const attachmentRef = record => ({ type: 'ref', ref: { kind: 'attachment', attachment: record } });
 function open(client, entries = [], extra = {}) {
   const requests = client.openSession('session-1');
   assert.deepEqual(requests.map((request) => request.method), ['sessions.watch', 'sessions.open']);
@@ -32,6 +39,161 @@ test('live session requests match Android RPC envelopes and preserve user text',
   assert.equal(client.unwatchSession('session-1').method, 'sessions.unwatch');
   assert.throws(() => client.sendText('session-1', '  '), /empty/);
   assert.throws(() => client.openSession(''), /identifier/);
+});
+
+test('attachment RPCs preserve iOS envelopes, records, acknowledgements and named validation', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  const record = attachment({ uri: 'file:///attachments/photo.png', sent: 'image', blob: 'stored-hash' });
+  const add = client.addAttachment(record.name, record.mimeType, record.thumb);
+  assert.deepEqual(add.params, { source: { bytes: null, name: record.name, mimeType: record.mimeType }, thumb: record.thumb });
+  assert.equal(add.method, 'attachments.add');
+  const added = response(client, add, record);
+  assert.deepEqual(added.attachment, record);
+  assert.equal(added.ack.requestId, add.id);
+  const minimal = { id: 'file', type: 'file', name: 'notes.txt', thumb: null, size: null };
+  assert.deepEqual(response(client, client.addAttachment('notes.txt', 'text/plain', null), minimal).attachment, minimal);
+  const held = client.heldAttachments(['attachment-1', 'expired']);
+  assert.equal(held.method, 'attachments.held');
+  assert.deepEqual(held.params, { ids: ['attachment-1', 'expired'] });
+  assert.deepEqual(response(client, held, ['attachment-1']).heldAttachments, ['attachment-1']);
+  assert.deepEqual(response(client, client.heldAttachments([]), []).heldAttachments, []);
+  const remove = client.removeAttachment('attachment-1');
+  assert.equal(remove.method, 'attachments.remove');
+  assert.deepEqual(remove.params, { id: 'attachment-1' });
+  assert.equal(response(client, remove, null).ack.method, 'attachments.remove');
+  assert.throws(() => client.addAttachment(' ', 'image/png', null), /name/);
+  assert.throws(() => client.addAttachment('x.png', ' ', null), /MIME/);
+  assert.throws(() => client.heldAttachments(['']), /identifier/);
+  assert.throws(() => client.removeAttachment(''), /identifier/);
+  for (const [field, value] of [['id', ''], ['type', null], ['name', 1], ['uri', 2], ['mimeType', []],
+    ['size', -1], ['size', 0.5], ['size', Infinity], ['sent', false], ['thumb', {}], ['blob', []]]) {
+    const invalid = response(client, client.addAttachment('x.png', 'image/png', null), attachment({ [field]: value }));
+    assert.equal(invalid.error.code, 'invalid_message');
+    assert.match(invalid.error.message, new RegExp(field));
+    assert.equal(invalid.attachment, undefined);
+    assert.equal(invalid.ack, undefined);
+  }
+  assert.equal(response(client, client.heldAttachments(['attachment-1']), [null]).error.code, 'invalid_message');
+  assert.equal(response(client, client.heldAttachments(['attachment-1']), {}).error.code, 'invalid_message');
+});
+
+test('send, queue and create carry attachment refs, including attachment-only prompts', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  const records = [attachment(), attachment({ id: 'file-1', type: 'file', name: 'notes.txt', thumb: null })];
+  const refs = records.map(attachmentRef);
+  const content = [{ type: 'text', text: ' See these\n' }, ...refs];
+  assert.deepEqual(client.sendText('session-1', ' See these\n', records).params, { sessionId: 'session-1', content });
+  assert.deepEqual(client.queueText('session-1', '', records).params.content, refs);
+  assert.deepEqual(client.sendText('session-1', '  ', records).params.content, refs);
+  assert.deepEqual(client.createSession('codex', null, {}, ' See these\n', 'prepared-1', records).params, {
+    agentId: 'codex', projectPath: null, options: {}, prompt: content, preparedId: 'prepared-1',
+  });
+  assert.deepEqual(client.createSession('codex', null, {}, undefined, undefined, records).params.prompt, refs);
+  assert.equal(client.createSession('codex', null, {}, ' ').params.prompt, undefined);
+  assert.throws(() => client.queueText('session-1', '', []), /empty/);
+  assert.throws(() => client.sendText('', '', records), /identifier/);
+});
+
+test('attachment content displays thumbnails and names in snapshots, queue updates and echoes', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  const image = attachment();
+  const file = attachment({ id: 'file-1', type: 'file', name: 'notes.txt', thumb: null });
+  const unsafe = attachment({ id: 'unsafe', name: 'remote.png', thumb: 'https://example.com/private.png' });
+  const content = [{ type: 'text', text: 'Look' }, ...[image, file, unsafe].map(attachmentRef)];
+  const update = open(client, [{ id: 'user', kind: 'user', content }], {
+    session: summary({ queue: [{ id: 'queued', content }, { id: 'only-file', content: [attachmentRef(file)] }] }),
+  });
+  assert.deepEqual(update.thread.entries[0].attachments, [image, file, unsafe]);
+  assert.deepEqual(update.thread.entries[0].images, [image.thumb]);
+  assert.equal(update.thread.entries[0].text, 'Look');
+  assert.deepEqual(update.thread.queuedMessages[0], {
+    id: 'queued', text: 'Look\nphoto.png\nnotes.txt\nremote.png', textOnly: false, sendable: true, attachments: [image, file, unsafe],
+  });
+  assert.equal(update.thread.queuedMessages[1].text, 'notes.txt');
+  const echoed = patches(client, 1, [
+    { op: 'session.update', changes: { queue: [] } },
+    { op: 'entry.add', entry: { id: 'echo', kind: 'user', content: [attachmentRef(file)] } },
+    { op: 'entry.add', entry: { id: 'image', kind: 'user', content: [
+      { type: 'ref', ref: { kind: 'image', mimeType: 'image/png', data: 'YWJj' } },
+      { type: 'ref', ref: { type: 'image', mimeType: 'image/jpeg', data: 'YWJj' } },
+    ] } },
+  ]);
+  assert.deepEqual(echoed.thread.queuedMessages, []);
+  assert.equal(echoed.thread.entries[1].attachments[0].name, 'notes.txt');
+  assert.deepEqual(echoed.thread.entries[2].images, [image.thumb, 'data:image/jpeg;base64,YWJj']);
+});
+
+test('attachment optimistic echoes match ordered IDs and normalized text once with host metadata', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  client.identify('Desktop', 'phone', false);
+  open(client);
+  const records = [attachment(), attachment({ id: 'file-1', type: 'file', name: 'notes.txt', thumb: null })];
+  const receipt = { echoed: false };
+  const local = client.beginOptimistic('session-1', 'local', ' Look\r\n', true, 100, receipt, records);
+  assert.deepEqual(local.entries[0].attachments, records);
+  assert.deepEqual(local.entries[0].images, [records[0].thumb]);
+  const echo = { id: 'echo', kind: 'user', at: 101, device: { id: 'phone' }, steered: true,
+    content: [{ type: 'command', text: 'Look' }, ...records.map(record => attachmentRef({ ...record, sent: 'file', blob: 'new-hash' }))] };
+  let seq = 0;
+  const mismatches = [
+    { device: { id: 'desktop' } }, { device: undefined }, { from: { id: 'other' } }, { approval: true }, { kettu: true },
+    { content: [{ type: 'text', text: 'Look' }] },
+    { content: [{ type: 'text', text: 'Look' }, ...records.slice().reverse().map(attachmentRef)] },
+    { content: [{ type: 'text', text: 'Look' }, attachmentRef(attachment({ id: 'different' })), attachmentRef(records[1])] },
+    { content: [{ type: 'text', text: 'Other' }, ...records.map(attachmentRef)] },
+  ];
+  for (const change of mismatches) {
+    patches(client, ++seq, [{ op: 'entry.add', entry: { ...echo, ...change, id: `other-${seq}` } }]);
+    assert.equal(client.hasOptimistic('session-1'), true);
+    assert.equal(receipt.echoed, false);
+  }
+  const matched = patches(client, ++seq, [{ op: 'entry.add', entry: echo }]);
+  assert.equal(client.hasOptimistic('session-1'), false);
+  assert.equal(receipt.echoed, true);
+  assert.equal(matched.thread.entries.at(-1).renderId, 'local');
+  assert.equal(matched.thread.entries.filter(entry => entry.id === 'local').length, 0);
+  assert.equal(matched.thread.entries.at(-1).attachments[0].blob, 'new-hash');
+  client.beginOptimistic('session-1', 'second', 'Look', false, 200, undefined, records);
+  response(client, client.snapshotSession('session-1'), { session: summary(), entries: [echo], seq });
+  assert.equal(client.hasOptimistic('session-1'), true);
+  assert.equal(client.rollbackOptimistic('session-1', 'second'), true);
+});
+
+test('attachment-only sends reconcile on snapshots and repeated sends consume distinct echoes', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  client.identify('Desktop', 'phone', false);
+  open(client);
+  const records = [attachment()];
+  const first = { echoed: false };
+  const second = { echoed: false };
+  client.beginOptimistic('session-1', 'first', '', false, 100, first, records);
+  client.beginOptimistic('session-1', 'second', '', false, 101, second, records);
+  const echo = { id: 'echo', kind: 'user', content: records.map(attachmentRef), device: { id: 'phone' }, at: 102 };
+  const result = response(client, client.snapshotSession('session-1'), { session: summary(), entries: [echo], seq: 0 });
+  assert.deepEqual(result.thread.entries.map(entry => entry.renderId ?? entry.id), ['first', 'second']);
+  assert.equal(first.echoed, true);
+  assert.equal(second.echoed, false);
+  patches(client, 1, [{ op: 'entry.add', entry: { ...echo, id: 'echo-2' } }]);
+  assert.equal(second.echoed, true);
+  assert.equal(client.hasOptimistic('session-1'), false);
+  const optimistic = new OptimisticSend();
+  optimistic.append([], 'local', '', false, 0, undefined, records);
+  records[0].id = 'changed-by-caller';
+  assert.equal(optimistic.entries()[0].content[0].ref.attachment.id, 'attachment-1');
+});
+
+test('conversation rows refresh when an attachment name changes on an otherwise identical reply', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  const rows = new ConversationRows();
+  const initial = open(client, [{ id: 'reply', kind: 'agent', markdown: 'Here', attachments: [attachmentRef(attachment())] }]);
+  const before = rows.build(initial.thread.entries)[0];
+  const changed = patches(client, 1, [{ op: 'entry.update', id: 'reply', changes: {
+    attachments: [attachmentRef(attachment({ name: 'renamed.png' }))],
+  } }]);
+  const after = rows.build(changed.thread.entries)[0];
+  assert.equal(after.id, before.id);
+  assert.notEqual(after.revision, before.revision);
+  assert.equal(after.entries[0].attachments[0].name, 'renamed.png');
 });
 
 test('installed agent selection and creating a scratch session use Android fields', () => {

@@ -1,4 +1,7 @@
 import type { ConversationRow, QuestionAnswer, QueuedMessage, SessionCommand } from '@kettu/kit';
+import { common } from '@kit.AbilityKit';
+import type { AttachmentSource } from '../state/AttachmentPicker';
+import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
@@ -63,6 +66,19 @@ export struct SessionDetailPage {
     animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
       this.card = this.card === kind ? 'none' : kind;
     });
+  }
+
+  private canAttach(): boolean {
+    return this.store.activeHost?.signal === 'connected' && this.store.activeTiles.length < ATTACHMENT_COUNT && this.store.canUpload(this.store.activeSummary?.hostId ?? '');
+  }
+
+  private async pickAttachment(source: AttachmentSource): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await this.store.pickFiles(this.sessionId, this.store.activeSummary?.hostId ?? '', source, context, this.strings.language);
+    } catch (error) {
+      this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
+    }
   }
 
   private closeCard(): void {
@@ -194,6 +210,11 @@ export struct SessionDetailPage {
           ComposerBar({
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
+            items: this.store.activeTiles,
+            canAttach: this.canAttach(),
+            onRemoveAttachment: (key: string): void => this.store.removeAttachment(this.sessionId, key),
+            onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,
+              this.store.activeSummary?.hostId ?? '', text, this.strings.language),
             draft: this.store.activeDraft, queuedSend: this.store.queuedSend,
             palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
             isDark: this.isDark,
@@ -220,6 +241,8 @@ export struct SessionDetailPage {
 
       // The floating menu cards over the page, right at their buttons, as on the new session page.
       ComposerMenuLayer({
+        canAttach: this.canAttach(),
+        onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
         card: this.card,
         geometry: this.geometry,
         palette: this.palette,

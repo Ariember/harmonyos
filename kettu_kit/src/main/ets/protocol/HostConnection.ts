@@ -1,12 +1,12 @@
 import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
 import { NoiseHandshake } from '../crypto/Noise';
 import type { X25519KeyPair } from '../crypto/Primitives';
-import { EncryptedChannel } from './Channel';
+import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
-  buildHarmonyHello, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RESUME_VERSION,
+  buildHarmonyHello, BYTES_FEATURE, MAX_UPLOAD_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RESUME_VERSION,
 } from './ProtocolTypes';
 import type { AckMessage, DeviceDescriptor, DirectAddress, HostRelay, PaceMessage, ResumeRequest } from './ProtocolTypes';
 import { parseHostRelay, RELAY_URL, trustedRelay } from './Relay';
@@ -39,8 +39,16 @@ export interface LiveHostCallbacks {
 
 interface ConnectionOptions {
   resume?: ResumeRequest;
+  nextUploadStream?: number;
   cellularOnly: boolean;
 }
+
+interface HostUpload {
+  request: number;
+  cancelled: boolean;
+}
+
+export class HostUploadError extends Error {}
 
 interface DialRoute {
   kind: 'direct' | 'relay';
@@ -197,6 +205,10 @@ export class HostConnection {
   private unacked: number = 0;
   private resume: ResumeRequest | undefined;
   private resumeToken: string | undefined;
+  private bytesSupported: boolean = false;
+  private nextStream: number = 1;
+  private uploads: Map<number, HostUpload> = new Map();
+  private uploading: number = 0;
   resumedRequest: number | undefined;
   deviceId: string = '';
   private readonly dialer: TransportDialer;
@@ -227,7 +239,17 @@ export class HostConnection {
 
   connect(host: PairedHost, key: X25519KeyPair, options?: ConnectionOptions): Promise<PairedHost> {
     this.resume = options?.resume;
+    this.nextStream = options?.nextUploadStream ?? 1;
     return this.open(host, key, undefined, options?.cellularOnly ?? false);
+  }
+
+  get carriesBytes(): boolean {
+    return this.online && this.bytesSupported;
+  }
+
+  get nextUploadStream(): number {
+    // Resuming keeps the host's last opened stream ID.
+    return this.nextStream;
   }
 
   get resumeCursor(): ResumeRequest | undefined {
@@ -274,19 +296,63 @@ export class HostConnection {
     this.finishWelcome();
   }
 
-  async send(rawJson: string): Promise<void> {
+  async send(rawJson: string, upload?: Uint8Array): Promise<void> {
     if (!this.online || this.channel === null || this.ended !== null) {
       throw this.ended ?? new Error('Host is not connected');
     }
-    const value: unknown = JSON.parse(rawJson);
-    if (objectValue(value) === null) throw new Error('A host message must be a JSON object');
-    await this.channel.send({ kind: 'json', value });
+    const value = objectValue(JSON.parse(rawJson));
+    if (value === null) throw new Error('A host message must be a JSON object');
+    if (upload === undefined) {
+      await this.channel.send({ kind: 'json', value });
+      return;
+    }
+    const source = objectValue(objectValue(value.params)?.source);
+    if (value.type !== 'request' || typeof value.id !== 'number' || !Number.isSafeInteger(value.id) ||
+      value.id <= 0 || value.method !== 'attachments.add' || source === null || source.bytes !== null) {
+      throw new HostUploadError('An upload requires attachments.add with source.bytes set to null');
+    }
+    if (!this.carriesBytes) throw new HostUploadError('Host does not support byte uploads');
+    if (upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
+    if (!Number.isInteger(this.nextStream) || this.nextStream < 1 || this.nextStream > 0xffffffff ||
+      this.nextStream % 2 !== 1) throw new HostUploadError('Upload stream IDs exhausted');
+    const stream = this.nextStream;
+    this.nextStream += 2;
+    source.bytes = { $stream: stream };
+    const pending: HostUpload = { request: value.id, cancelled: false };
+    this.uploads.set(stream, pending);
+    this.uploading++;
+    this.scheduleHeartbeat();
+    try {
+      await this.channel.send({ kind: 'json', value: { type: 'stream.open', stream, size: upload.length } });
+      for (let offset = 0; offset < upload.length; offset += MAX_CHANNEL_BYTES) {
+        if (!this.uploadActive(pending)) return;
+        await this.channel.send({ kind: 'bytes', stream, data: upload.subarray(offset, offset + MAX_CHANNEL_BYTES) });
+      }
+      if (!this.uploadActive(pending)) return;
+      await this.channel.send({ kind: 'json', value: { type: 'stream.end', stream } });
+      if (!this.uploadActive(pending)) return;
+      await this.channel.send({ kind: 'json', value });
+    } catch (error) {
+      if (this.uploads.delete(stream) && this.ended === null) {
+        await this.control({ type: 'stream.cancel', stream });
+      }
+      throw error;
+    } finally {
+      this.uploading--;
+      this.scheduleHeartbeat();
+    }
+  }
+
+  private uploadActive(upload: HostUpload): boolean {
+    if (this.ended !== null) throw this.ended;
+    return !upload.cancelled;
   }
 
   disconnect(error: Error = new Error('Disconnected')): void {
     if (this.ended !== null) return;
     this.ended = error;
     this.online = false;
+    this.uploads.clear();
     clearTimeout(this.heartbeat);
     clearTimeout(this.ackTimer);
     for (const timer of this.routeTimers) clearTimeout(timer);
@@ -348,7 +414,10 @@ export class HostConnection {
         version: endpoint.version, route: selected.kind, addresses: endpoint.addresses, relay: endpoint.relay,
       };
       const channel = new EncryptedChannel(await handshake.split(), {
-        write: (frame: Uint8Array): Promise<void> => reader.transport.send(frame),
+        write: (frame: Uint8Array): Promise<void> => {
+          if (this.ended !== null) return Promise.reject(this.ended);
+          return reader.transport.send(frame);
+        },
         message: (message: ChannelMessage): void => this.receive(message, reached),
         end: (error: Error): void => this.disconnect(error),
       }, { compression: this.compression });
@@ -482,6 +551,7 @@ export class HostConnection {
     if (this.welcome === null) {
       this.welcome = parseHostWelcome(value, endpoint);
       this.protocol = value.protocol as number;
+      this.bytesSupported = Array.isArray(value.features) && value.features.includes(BYTES_FEATURE);
       const deviceId = objectValue(value.device)?.id;
       this.deviceId = typeof deviceId === 'string' ? deviceId : '';
       if (this.protocol >= RESUME_VERSION) {
@@ -493,11 +563,28 @@ export class HostConnection {
           this.received = this.resume.received;
         }
       }
+      if (this.resumedRequest === undefined) this.nextStream = 1;
       this.finishWelcome();
       return;
     }
     if (!this.online) return;
-    this.callbacks.onReceive(JSON.stringify(value));
+    if (value.type === 'stream.cancel') {
+      const stream = value.stream;
+      const pending = typeof stream === 'number' ? this.uploads.get(stream) : undefined;
+      if (pending !== undefined) {
+        pending.cancelled = true;
+        this.uploads.delete(stream as number);
+        const error = objectValue(value.error) ?? { code: 'cancelled', message: 'Host cancelled upload' };
+        this.callbacks.onReceive(JSON.stringify({ type: 'error', id: pending.request, error }));
+      }
+    } else {
+      if (value.type === 'response' || value.type === 'error') {
+        for (const [stream, pending] of this.uploads.entries()) {
+          if (pending.request === value.id) this.uploads.delete(stream);
+        }
+      }
+      this.callbacks.onReceive(JSON.stringify(value));
+    }
     if (this.protocol >= RESUME_VERSION) {
       this.received++;
       if (++this.unacked >= 32) {
@@ -521,8 +608,9 @@ export class HostConnection {
     if (this.pingAt !== 0 || this.pingSending) return;
     clearTimeout(this.heartbeat);
     if (!this.online || !this.foreground || this.protocol < 3) return;
-    const idle = this.waiting ? 2000 : 10000;
-    this.heartbeat = setTimeout((): void => { void this.ping(this.waiting ? 3000 : 5000); },
+    const awaitsAnswer = this.waiting && this.uploading === 0;
+    const idle = awaitsAnswer ? 2000 : 10000;
+    this.heartbeat = setTimeout((): void => { void this.ping(awaitsAnswer ? 3000 : 5000); },
       Math.max(0, this.lastRead + idle - Date.now()));
   }
 

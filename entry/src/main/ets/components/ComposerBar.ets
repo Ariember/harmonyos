@@ -11,6 +11,7 @@ import type {
   SessionThread,
 } from '@kettu/kit';
 import type { ActiveDraft } from '../state/AppStore';
+import type { DraftTile } from '../state/AttachmentDraft';
 import type { HeldMessage } from '../state/DraftStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
@@ -21,6 +22,8 @@ import { ConnectionMark } from './ConnectionMark';
 import { OnlineMark, ProjectFolderMark } from './ComposerParts';
 import { isFullAccessMode, modeIconOf } from './ModeMenuCard';
 import type { ComposerCardKind, ComposerGeometry } from './NewSessionComposer';
+import { AttachmentTray } from './AttachmentTray';
+import { attachmentsReady } from '../state/AttachmentDraft';
 
 @Component
 export struct ComposerBar {
@@ -35,6 +38,8 @@ export struct ComposerBar {
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = false;
   @Prop canSend: boolean = false;
+  @Prop items: DraftTile[] = [];
+  @Prop canAttach: boolean = false;
   @Prop isDark: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
   @State submitting: boolean = false;
@@ -43,12 +48,15 @@ export struct ComposerBar {
   onStop: () => Promise<void> = async () => {};
   onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove') => Promise<void> = async () => {};
   onRemoveHeld: (id: string) => void = () => {};
+  onRemoveAttachment: (key: string) => void = () => {};
+  onPasteAttachment: (text: string) => boolean = () => false;
   onResume: () => Promise<void> = async () => {};
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onGeometry: (geometry: ComposerGeometry) => void = () => {};
   private controlsY: number = 0;
   private trayItemY: number = 0;
   private composerY: number = 0;
+  private caret: number = 0;
 
   private status(): SessionStatus {
     return this.thread.status ?? (this.session.phase === 'running' ? 'running' :
@@ -60,9 +68,34 @@ export struct ComposerBar {
   }
 
   private controls(): ComposerControls {
-    return composerControls(this.status(), waitingPermission(this.thread.entries), this.draft.text.trim().length > 0,
-      this.canSend && !this.submitting, this.online, this.thread.queuedMessages, this.thread.queuePaused === true,
+    return composerControls(this.status(), waitingPermission(this.thread.entries), this.hasContent(),
+      this.canSend && attachmentsReady(this.items) && !this.submitting, this.online, this.thread.queuedMessages, this.thread.queuePaused === true,
       this.submitting || this.queuedSend.length > 0);
+  }
+
+  private hasContent(): boolean {
+    return this.draft.text.trim().length > 0 || this.items.length > 0;
+  }
+
+  private pasteAttachment(text: string, event: PasteEvent): void {
+    if (event.preventDefault !== undefined && text.length > 10000 && this.canAttach && this.onPasteAttachment(text)) {
+      event.preventDefault();
+    }
+  }
+
+  private pasteAsText(key: string): void {
+    const tile = this.items.find((item: DraftTile): boolean => item.key === key);
+    if (tile?.pasted === undefined) return;
+    const at = Math.max(0, Math.min(this.caret, this.draft.text.length));
+    this.onDraft(this.draft.text.slice(0, at) + tile.pasted + this.draft.text.slice(at));
+    this.onRemoveAttachment(key);
+    const nextCaret = at + tile.pasted.length;
+    setTimeout((): void => this.editor.caretPosition(nextCaret), 0);
+  }
+
+  private heldText(item: HeldMessage): string {
+    return [item.text, ...(item.attachments ?? []).map((record): string => record.name)]
+      .filter((text: string): boolean => text.length > 0).join('\n');
   }
 
   private actionLabel(): string {
@@ -91,6 +124,17 @@ export struct ComposerBar {
       if (control.action === 'stop') await this.onStop();
       else if (control.action === 'sendQueued' && control.item !== undefined) await this.onQueue(control.item, 'sendNow');
       else await this.onSend(this.draft.text, control.action === 'deny' ? 'deny' : 'send');
+    } finally {
+      this.submitting = false;
+    }
+  }
+
+  private async sendDraft(action: 'send' | 'now'): Promise<void> {
+    if (!this.canSend || this.submitting || !this.hasContent() || !attachmentsReady(this.items) ||
+      (action === 'now' && !this.online)) return;
+    this.submitting = true;
+    try {
+      await this.onSend(this.draft.text, action);
     } finally {
       this.submitting = false;
     }
@@ -151,11 +195,11 @@ export struct ComposerBar {
   private SendActions() {
     Menu() {
       MenuItem({ content: sessionStrings(this.strings.language).sendNow })
-        .enabled(this.online && !this.submitting && this.draft.text.trim().length > 0)
-        .onClick((): void => { void this.onSend(this.draft.text, 'now'); });
+        .enabled(this.online && this.canSend && !this.submitting && this.hasContent() && attachmentsReady(this.items))
+        .onClick((): void => { void this.sendDraft('now'); });
       MenuItem({ content: this.strings.composerQueue })
-        .enabled(this.canSend && !this.submitting && this.draft.text.trim().length > 0)
-        .onClick((): void => { void this.onSend(this.draft.text, 'send'); });
+        .enabled(this.canSend && !this.submitting && this.hasContent() && attachmentsReady(this.items))
+        .onClick((): void => { void this.sendDraft('send'); });
     }
   }
 
@@ -196,7 +240,7 @@ export struct ComposerBar {
             Repeat<HeldMessage>(this.draft.held).each((item: RepeatItem<HeldMessage>) => {
               Row({ space: 8 }) {
                 KettuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.attDot });
-                Text(item.item.text).fontColor(this.palette.ink2).fontSize(scaledFont(13, this.textSizeIndex))
+                Text(this.heldText(item.item)).fontColor(this.palette.ink2).fontSize(scaledFont(13, this.textSizeIndex))
                   .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
                 Button() { KettuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }); }
                   .width(30).height(30).backgroundColor(Color.Transparent)
@@ -212,6 +256,13 @@ export struct ComposerBar {
       // The tray, as New session's: the field's card, and under it the computer and the project.
       Column() {
         Column({ space: 0 }) {
+          if (this.items.length > 0) {
+            AttachmentTray({
+              items: this.items, palette: this.palette, strings: this.strings, textSizeIndex: this.textSizeIndex,
+              onRemoveAttachment: (key: string): void => this.onRemoveAttachment(key),
+              onPasteAsText: (key: string): void => this.pasteAsText(key),
+            });
+          }
           TextArea({ placeholder: this.placeholder(), text: this.draft.text, controller: this.editor })
             .fontSize(scaledFont(16, this.textSizeIndex))
             .fontColor(this.palette.ink)
@@ -221,6 +272,8 @@ export struct ComposerBar {
             .width('100%')
             .padding({ left: 14, right: 14, bottom: 2 })
             .onTouch((event: TouchEvent): void => event.stopPropagation())
+            .onTextSelectionChange((_start: number, end: number): void => { this.caret = end; })
+            .onPaste((text: string, event: PasteEvent): void => this.pasteAttachment(text, event))
             .onChange((text: string): void => this.onDraft(text));
           Row({ space: 6 }) {
             this.AttachButton();
@@ -354,11 +407,8 @@ export struct ComposerBar {
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
     .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
-    .opacity((this.thread.commands?.length ?? 0) > 0 ? 1 : 0.45)
-    .onClick(() => {
-      if ((this.thread.commands?.length ?? 0) > 0) this.onCardToggle('commands');
-    })
-    .accessibilityText(sessionStrings(this.strings.language).commands);
+    .onClick(() => this.onCardToggle('commands'))
+    .accessibilityText(sessionStrings(this.strings.language).addAttachment);
   }
 
   @Builder

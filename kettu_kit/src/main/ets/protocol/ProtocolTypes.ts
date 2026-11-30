@@ -13,6 +13,9 @@ export const RESPONSE_STREAM_FEATURE = 'response-stream';
 export const STANDBY_FEATURE = 'standby';
 export const PUSH_FEATURE = 'push';
 export const LOAD_FEATURE = 'load';
+// Upload support is announced by the host's welcome.
+export const BYTES_FEATURE = 'bytes';
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 export interface ProtocolRange {
   min: number;

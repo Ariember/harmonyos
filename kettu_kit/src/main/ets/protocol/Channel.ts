@@ -20,6 +20,7 @@ const MIN_FRAME = 256;
 const HEADER = 3;
 const MAX_PAYLOAD = MAX_FRAME - HEADER;
 const STREAM_ID_LEN = 4;
+export const MAX_CHANNEL_BYTES = MAX_PAYLOAD - STREAM_ID_LEN;
 const COMPRESS_OVER = 1024;
 
 const KIND_MASK = 0b11;
