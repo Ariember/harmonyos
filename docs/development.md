@@ -54,8 +54,14 @@ Pair a computer to access its sessions. Open a session to read its thread, send 
 3. In Kettu for HarmonyOS, tap **Add computer** and scan the QR code or paste the `https://kettu.sh/pair#...` link.
 4. Compare the 6-digit codes on both screens, tap **Codes match** on the phone, and approve the device on your computer. The app reloads saved computers and attempts to reconnect on launch. A relay that requires certificate pinning currently needs a direct LAN route.
 
+## CI & Releases
+
+- **CI** (`.github/workflows/ci.yml`) runs on pull requests: the `kettu_kit` test suite on Node.js, plus an unsigned `entry` HAP compiled with the HarmonyOS command line tools.
+- **Release** (`.github/workflows/release.yml`) runs on `v*` tags after checking the tag against `versionName` in `AppScope/app.json5`. It builds the unsigned release HAP and publishes `Kettu-unsigned.hap` with SHA-256 checksums as a draft GitHub release.
+
 ## Signing & Releases
 
 - Bundle Name: `sh.kettu.harmonyos`
 - Never commit signing keystores, AppGallery Connect `agconnect-services.json`, or release secrets to this repository.
+- CI builds are unsigned (installable with `hdc` on developer devices and emulators); signed AppGallery distribution is a maintainer gate outside CI.
 - Official releases follow `v0.x.y` tags and ship under AGPL-3.0 with `LICENSE-EXCEPTION`.
