@@ -147,7 +147,8 @@ test('live pairing uses the handshake hash and waits for both local comparison a
   assert.equal(fixture.verification(), await linkPairingCode(fixture.handshake.handshakeHash));
   assert.equal(fixture.messages[0].type, 'hello');
   assert.equal(fixture.messages[0].client.kind, 'harmonyos');
-  assert.deepEqual(fixture.messages[0].features, []);
+  // The hello carries exactly the features the client implements, pairing or reconnecting.
+  assert.deepEqual(fixture.messages[0].features, ['tool-output-append']);
   assert.equal(fixture.tokenCalls(), 0);
   fixture.connection.confirmPairing(true);
   const host = await result;
@@ -559,7 +560,7 @@ test('Inbox prioritization, thread patch reducer, and syntax highlighter', () =>
   const sessions = createDemoSessions();
   const grouped = groupInboxSessions(sessions, null, '');
   assert.equal(grouped.needsYou.length, 2);
-  assert.equal(grouped.running.length, 1);
+  assert.equal(grouped.running.length, 2);
   assert.equal(grouped.recent.length, 2);
 
   const filtered = groupInboxSessions(sessions, 'host-linux', 'scroll');
