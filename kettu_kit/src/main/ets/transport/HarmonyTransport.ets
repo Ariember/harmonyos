@@ -58,20 +58,60 @@ abstract class BufferedTransport implements FrameTransport {
 }
 
 class HarmonyRelayTransport extends BufferedTransport {
-  private readonly ws: webSocket.WebSocket;
+  private readonly ws: webSocket.WebSocket = webSocket.createWebSocket();
 
-  constructor(ws: webSocket.WebSocket) {
-    super();
-    this.ws = ws;
-    this.ws.on('message', (_err, data) => {
-      if (data instanceof ArrayBuffer) {
-        this.received(new Uint8Array(data));
-      }
+  join(
+    relayOrigin: string,
+    hostId: string,
+    token: string | null
+  ): Promise<FrameTransport> {
+    const ws = this.ws;
+    const url = relaySocketUrl(relayOrigin, connectSocketPath(hostId));
+    return new Promise<FrameTransport>((resolve, reject) => {
+      let settled = false;
+      const fail = (message: string, code?: number): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.close();
+        reject(code !== undefined && relayRefusal(code) === 'offline' ? new HostClosedError('offline') : new Error(message));
+      };
+      const timer = setTimeout((): void => fail('Relay join timed out'), 10000);
+      ws.on('open', () => {
+        const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
+        ws.send(JSON.stringify(connectMessage(safeToken))).then((sent: boolean): void => {
+          if (!sent) fail('Relay connect message failed');
+        }).catch((): void => fail('Relay connect message failed'));
+      });
+      // A second Network Kit listener for the same event can replace the first on device.
+      ws.on('message', (_err, data) => {
+        if (data instanceof ArrayBuffer) {
+          if (settled) this.received(new Uint8Array(data));
+        } else if (!settled && typeof data === 'string') {
+          try {
+            const parsed = JSON.parse(data) as Record<string, Object>;
+            if (parsed['type'] === 'joined') {
+              settled = true;
+              clearTimeout(timer);
+              resolve(this);
+            }
+          } catch {
+            // Ignore non-JSON control text prior to joined.
+          }
+        }
+      });
+      ws.on('error', () => {
+        this.ended(1006);
+        fail('Relay connection failed');
+      });
+      ws.on('close', (_err, res) => {
+        this.ended(res.code);
+        fail(`Relay closed before join (${res.code})`, res.code);
+      });
+      ws.connect(url).then((connected: boolean): void => {
+        if (!connected) fail('Relay connection failed');
+      }).catch((): void => fail('Relay connection failed'));
     });
-    this.ws.on('close', (_err, result) => {
-      this.ended(result.code);
-    });
-    this.ws.on('error', (): void => { this.ended(1006); });
   }
 
   /** @throws If Network Kit cannot send the frame. */
@@ -168,48 +208,6 @@ export class HarmonyTransportDialer implements TransportDialer {
     hostId: string,
     token: string | null
   ): Promise<FrameTransport> {
-    const ws = webSocket.createWebSocket();
-    const url = relaySocketUrl(relayOrigin, connectSocketPath(hostId));
-    const transport = new HarmonyRelayTransport(ws);
-    return new Promise<FrameTransport>((resolve, reject) => {
-      let settled = false;
-      const fail = (message: string, code?: number): void => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        transport.close();
-        reject(code !== undefined && relayRefusal(code) === 'offline' ? new HostClosedError('offline') : new Error(message));
-      };
-      const timer = setTimeout((): void => fail('Relay join timed out'), 10000);
-      ws.on('open', () => {
-        const safeToken = trustedRelay(relayOrigin, RELAY_URL) ? token : null;
-        ws.send(JSON.stringify(connectMessage(safeToken))).then((sent: boolean): void => {
-          if (!sent) fail('Relay connect message failed');
-        }).catch((): void => fail('Relay connect message failed'));
-      });
-      ws.on('message', (_err, data) => {
-        if (!settled && typeof data === 'string') {
-          try {
-            const parsed = JSON.parse(data) as Record<string, Object>;
-            if (parsed['type'] === 'joined') {
-              settled = true;
-              clearTimeout(timer);
-              resolve(transport);
-            }
-          } catch {
-            // Ignore non-JSON control text prior to joined.
-          }
-        }
-      });
-      ws.on('error', () => {
-        fail('Relay connection failed');
-      });
-      ws.on('close', (_err, res) => {
-        fail(`Relay closed before join (${res.code})`, res.code);
-      });
-      ws.connect(url).then((connected: boolean): void => {
-        if (!connected) fail('Relay connection failed');
-      }).catch((): void => fail('Relay connection failed'));
-    });
+    return new HarmonyRelayTransport().join(relayOrigin, hostId, token);
   }
 }

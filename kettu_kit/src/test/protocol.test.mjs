@@ -3,11 +3,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   bytesEqual,
+  connectSocketPath,
   currentCryptoPrimitives,
   decodeBase64Url,
   decodeHex,
@@ -37,6 +39,7 @@ import {
   pushTag,
   relayHostId,
   relayList,
+  relaySocketUrl,
   trustedRelay,
   relayRefusal,
   sealPushBytes,
@@ -47,6 +50,31 @@ import {
   utf8Encode,
   verifyRelaySignature,
 } from '../main/ets/index.ts';
+
+test('Harmony relay delivers the first binary frame and close after joining', async () => {
+  const listeners = new Map();
+  const ws = {
+    on(event, handler) { listeners.set(event, handler); },
+    async connect() { return true; },
+  };
+  const source = readFileSync(new URL('../main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  const createDialer = new Function('webSocket', 'relaySocketUrl', 'connectSocketPath',
+    stripTypeScriptTypes(source) + '\nreturn new HarmonyTransportDialer();');
+  const dialer = createDialer({ createWebSocket: () => ws }, relaySocketUrl, connectSocketPath);
+  const joining = dialer.dialRelay('https://relay.example', 'test-host', null);
+  listeners.get('message')(null, '{"type":"joined"}');
+  listeners.get('message')(null, Uint8Array.of(42).buffer);
+  const transport = await joining;
+  const frames = [];
+  const closures = [];
+  transport.onFrame(frame => frames.push(...frame));
+  transport.onClose(code => closures.push(code));
+  listeners.get('message')(null, Uint8Array.of(43).buffer);
+  listeners.get('close')(null, { code: 1001 });
+  assert.deepEqual(frames, [42, 43]);
+  assert.deepEqual(closures, [1001]);
+});
 
 async function liveHostFixture({ pairing = true, route = 'direct', rejectHello = false, relayUrl = 'https://relay.kettu.sh' } = {}) {
   const crypto = currentCryptoPrimitives();
