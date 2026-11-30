@@ -35,6 +35,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - Scalable typography ramp (`KettuType`, bundled Source Serif 4 & JetBrains Mono) & instant English / Simplified Chinese / follow-system localization
   - Hugeicons stroke icons (`KettuIcon`, drawn with `Path2D`) and agent marks generated from Kettu for Android by `tools/generate-android-assets.mjs`
   - Edge-to-edge window: `EntryAbility` publishes the status / navigation bar insets to `AppStorage`, the onboarding draws under the status bar and other pages pad themselves
+  - Animated launch splash (`LaunchSplash`): the start window icon is the bare fox head on transparency (`start_window_icon`, dark-aware ground via `resources/dark`); the splash picks the fox up at the window's measured geometry and settles it in place (motion as continuity), blooms radial washes, raises the serif wordmark, then flies the fox onto the exact frame of the onboarding snow-stage fox when the first-run welcome renders beneath — the unmount is pixel-identical — or dissolves it upward on repeat launches
   - Adaptive phone 4-tab shell (`Sessions`, `Bots`, `Artifacts`, `Usage`) + floating New Session action, matching `ios/Kettu/Main/MainView.swift`
   - Tablet/foldable split layout (`>= 720vp` width)
 - **Core Workflows (`entry`)**
