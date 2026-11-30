@@ -31,6 +31,21 @@ interface SessionStrings {
   auto: string;
   commands: string;
   noCommands: string;
+  addAttachment: string;
+  photos: string;
+  camera: string;
+  files: string;
+  attachmentsUnavailable: string;
+  attachmentAdding: string;
+  attachmentFailed: string;
+  attachmentBusy: string;
+  attachmentExpired: string;
+  attachmentConfirming: string;
+  removeAttachment: string;
+  previewAttachment: string;
+  pasteAsText: string;
+  pastedLine: string;
+  pastedLines: string;
   betweenTurns: string;
   showMore: string;
   showLess: string;
@@ -71,6 +86,13 @@ const EN: SessionStrings = {
   starting: 'Starting {agent}…', sendNow: 'Send now', denyAndSend: 'Deny and send',
   mode: 'Permission mode', model: 'Model', effort: 'Reasoning effort', auto: 'Auto',
   commands: 'Commands', noCommands: 'No commands', betweenTurns: 'Can change between turns',
+  addAttachment: 'Add', photos: 'Photos', camera: 'Take photo', files: 'Choose files',
+  attachmentsUnavailable: 'Attachments are unavailable for this computer.',
+  attachmentAdding: '{name}, adding', attachmentFailed: '“{name}” wasn’t added. {error}',
+  attachmentBusy: 'The computer is busy. Try adding it again.',
+  attachmentExpired: 'This attachment has expired. Add it again.',
+  attachmentConfirming: '{name}, awaiting confirmation', removeAttachment: 'Remove {name}',
+  previewAttachment: 'Preview', pasteAsText: 'Paste as text', pastedLine: '{count} line', pastedLines: '{count} lines',
   showMore: 'Show more', showLess: 'Show less', remove: 'Remove', edit: 'Edit',
   paused: 'Paused', resume: 'Resume', more: 'More', session: 'Session details', reload: 'Reload',
   bottom: 'Go to latest message', history: 'Load older messages', loading: 'Loading…',
@@ -92,6 +114,12 @@ const ZH: SessionStrings = {
   starting: '正在启动 {agent}…', sendNow: '立即发送', denyAndSend: '拒绝并发送',
   mode: '权限模式', model: '模型', effort: '推理强度', auto: '自动',
   commands: '命令', noCommands: '没有可用命令', betweenTurns: '在两轮之间才能改',
+  addAttachment: '添加', photos: '照片', camera: '拍照', files: '选择文件',
+  attachmentsUnavailable: '当前电脑无法添加附件。',
+  attachmentAdding: '{name}，正在添加', attachmentFailed: '未能添加“{name}”。{error}',
+  attachmentBusy: '电脑正忙，请重新添加。', attachmentExpired: '此附件已过期，请重新添加。',
+  attachmentConfirming: '{name}，等待确认', removeAttachment: '移除 {name}',
+  previewAttachment: '预览', pasteAsText: '粘贴为文本', pastedLine: '{count} 行', pastedLines: '{count} 行',
   showMore: '显示更多', showLess: '收起', remove: '移除', edit: '编辑',
   paused: '已暂停', resume: '继续', more: '更多', session: '会话信息', reload: '重新加载',
   bottom: '回到底部', history: '加载更早的消息', loading: '正在加载…',

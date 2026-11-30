@@ -6,6 +6,10 @@
 
 import type { HostSummary, SessionConfig } from '@kettu/kit';
 import { startValues } from '@kettu/kit';
+import { common } from '@kit.AbilityKit';
+import type { AttachmentSource } from '../state/AttachmentPicker';
+import { ATTACHMENT_COUNT, attachmentsReady } from '../state/AttachmentDraft';
+import { NEW_SESSION_DRAFT } from '../state/AppStore';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
@@ -20,6 +24,7 @@ import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessio
 export struct NewSessionPage {
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink store: AppStore;
+  @Prop @Watch('hostsChanged') hosts: HostSummary[] = [];
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
   @Prop isDark: boolean = false;
@@ -42,19 +47,28 @@ export struct NewSessionPage {
   private picks: Record<string, string | boolean> = {};
   private preparedId: string = '';
   private visible: boolean = false;
+  private hostOnline: boolean = false;
   private generation: number = 0;
 
   aboutToAppear(): void {
     this.visible = true;
-    const online = this.onlineHosts();
-    const host = online.find((h: HostSummary) => h.id === this.store.selectedHostId) ?? online[0];
-    if (host) {
-      void this.chooseHost(host.id);
-    }
+    this.prompt = this.store.newSessionText();
+    const owner = this.store.newSessionDraftHost();
+    const selected = this.store.selectedHostId ?? owner ?? this.onlineHosts()[0]?.id;
+    if (selected !== undefined) void this.chooseHost(selected);
+  }
+
+  hostsChanged(): void {
+    if (!this.visible) return;
+    const id = this.hostId || this.onlineHosts()[0]?.id;
+    if (!id) return;
+    const online = this.onlineHosts().some((host: HostSummary): boolean => host.id === id);
+    if (online !== this.hostOnline) void this.chooseHost(id);
   }
 
   aboutToDisappear(): void {
     this.visible = false;
+    this.store.flushNewDraft();
     this.generation++;
     // The prepared session no message started is let go; one already started is left.
     if (this.preparedId.length > 0) {
@@ -64,11 +78,11 @@ export struct NewSessionPage {
   }
 
   private onlineHosts(): HostSummary[] {
-    return this.store.hosts.filter((h: HostSummary) => h.connection !== 'offline');
+    return this.hosts.filter((h: HostSummary) => h.connection !== 'offline');
   }
 
   private host(): HostSummary | undefined {
-    return this.onlineHosts().find((h: HostSummary) => h.id === this.hostId) ?? this.onlineHosts()[0];
+    return this.onlineHosts().find((h: HostSummary) => h.id === this.hostId);
   }
 
   private project(): LiveProject | undefined {
@@ -86,6 +100,19 @@ export struct NewSessionPage {
     });
   }
 
+  private canAttach(): boolean {
+    return !this.starting && this.host() !== undefined && this.store.newTiles.length < ATTACHMENT_COUNT && this.store.canUpload(this.hostId);
+  }
+
+  private async pickAttachment(source: AttachmentSource): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await this.store.pickFiles(NEW_SESSION_DRAFT, this.hostId, source, context, this.strings.language);
+    } catch (error) {
+      this.getUIContext().getPromptAction().showToast({ message: (error as Error).message });
+    }
+  }
+
   private closeCard(): void {
     animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
       this.card = 'none';
@@ -95,18 +122,22 @@ export struct NewSessionPage {
   private async chooseHost(id: string): Promise<void> {
     this.generation++;
     const generation = this.generation;
+    const previousHost = this.hostId;
     this.hostId = id;
+    this.hostOnline = this.host() !== undefined;
+    this.store.restoreAttachments(NEW_SESSION_DRAFT, id);
     this.agents = [];
     this.agentId = '';
     this.projects = [];
     this.config = [];
     if (this.preparedId.length > 0) {
-      void this.store.discardSession(this.hostId, this.preparedId);
+      void this.store.discardSession(previousHost, this.preparedId);
     }
     this.preparedId = '';
     this.picks = {};
     this.failed = false;
-    this.loading = true;
+    this.loading = this.hostOnline;
+    if (!this.hostOnline) return;
     try {
       const agents = await this.store.availableAgents(id);
       let projects: LiveProject[] = [];
@@ -192,7 +223,8 @@ export struct NewSessionPage {
   }
 
   private async start(): Promise<void> {
-    if (this.starting) return;
+    if (this.starting || !attachmentsReady(this.store.newTiles) ||
+      (!this.prompt.trim() && this.store.newTiles.length === 0)) return;
     const host = this.host();
     if (host === undefined || this.agentId.length === 0) return;
     this.starting = true;
@@ -292,6 +324,11 @@ export struct NewSessionPage {
         NewSessionComposer({
           editor: this.editor,
           text: this.prompt,
+          enabledState: this.host() !== undefined && this.agentId.length > 0 &&
+            (this.prompt.trim().length > 0 || this.store.newTiles.length > 0),
+          items: this.store.newTiles,
+          canAttach: this.canAttach(),
+          onRemoveAttachment: (key: string): void => this.store.removeAttachment(NEW_SESSION_DRAFT, key),
           palette: this.palette,
           strings: this.strings,
           textSizeIndex: this.store.textSizeIndex,
@@ -307,6 +344,7 @@ export struct NewSessionPage {
           openCard: this.card,
           onText: (text: string): void => {
             this.prompt = text;
+            this.store.setDraft(NEW_SESSION_DRAFT, text);
           },
           onSend: (): void => {
             void this.start();
@@ -326,6 +364,8 @@ export struct NewSessionPage {
 
       // The floating menu cards, over the page right at their buttons.
       ComposerMenuLayer({
+        canAttach: this.canAttach(),
+        onPickAttachment: (source: AttachmentSource): void => { void this.pickAttachment(source); },
         card: this.card,
         geometry: this.geometry,
         palette: this.palette,

@@ -4,10 +4,13 @@
 // ComposerMenuLayer is the matching overlay the page draws over everything: the mode, model,
 // computer and project menus in cards right at their buttons, as on iOS.
 
+import { camera } from '@kit.CameraKit';
 import type { ConfigChoice, SessionCommand, SessionConfig } from '@kettu/kit';
 import { activeSpeed, isBooleanOption, shownEffortName, ultracodeOn } from '@kettu/kit';
 import type { HostSummary } from '@kettu/kit';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
+import type { DraftTile } from '../state/AttachmentDraft';
+import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -17,6 +20,8 @@ import { DashedFolder, OnlineMark, ProjectFolderMark, TrayItem } from './Compose
 import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
 import type { MenuStrings } from './ModelMenuCard';
+import { AttachmentTray } from './AttachmentTray';
+import { attachmentsReady } from '../state/AttachmentDraft';
 
 export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands';
 
@@ -56,6 +61,9 @@ struct SendFace {
 export struct NewSessionComposer {
   editor: TextAreaController = new TextAreaController();
   @Prop text: string = '';
+  @Prop items: DraftTile[] = [];
+  @Prop canAttach: boolean = false;
+  @Prop enabledState: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
   @Prop textSizeIndex: number = 2;
@@ -70,6 +78,7 @@ export struct NewSessionComposer {
   @Prop starting: boolean = false;
   @Prop openCard: ComposerCardKind = 'none';
   onText: (text: string) => void = () => {};
+  onRemoveAttachment: (key: string) => void = () => {};
   onSend: () => void = () => {};
   onCardToggle: (kind: ComposerCardKind) => void = () => {};
   onGeometry: (geometry: ComposerGeometry) => void = () => {};
@@ -86,7 +95,7 @@ export struct NewSessionComposer {
   }
 
   private canStart(): boolean {
-    return !this.starting && this.host !== undefined && this.agentId.length > 0 && this.text.trim().length > 0;
+    return this.enabledState && !this.starting && attachmentsReady(this.items);
   }
 
   private measure(): void {
@@ -96,6 +105,12 @@ export struct NewSessionComposer {
   build() {
     Column() {
       Column({ space: 0 }) {
+        if (this.items.length > 0) {
+          AttachmentTray({
+            items: this.items, palette: this.palette, strings: this.strings, textSizeIndex: this.textSizeIndex,
+            onRemoveAttachment: (key: string): void => this.onRemoveAttachment(key),
+          });
+        }
         TextArea({ placeholder: this.strings.nsDescribeTask, text: this.text, controller: this.editor })
           .fontSize(scaledFont(16, this.textSizeIndex))
           .fontColor(this.palette.ink)
@@ -111,11 +126,12 @@ export struct NewSessionComposer {
           this.ModeChip();
           this.ModelChip();
           Row() {
-            SendFace({ ready: this.canStart(), starting: this.starting, palette: this.palette });
+            SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
           }
           .onClick(() => {
             if (this.canStart()) this.onSend();
           })
+          .enabled(this.enabledState && !this.starting && attachmentsReady(this.items))
           .accessibilityText(this.strings.nsStartSession);
         }
         .width('100%')
@@ -193,14 +209,16 @@ export struct NewSessionComposer {
 
   @Builder
   private AttachButton() {
-    // The composer's + button, drawn as in a session; attachments and workflows are not in the
-    // mobile app yet, so it does not open a menu here.
     Row() {
       KettuIcon({ icon: 'plus', iconSize: 20, tint: this.palette.threadMuted });
     }
     .width(34)
     .height(34)
-    .justifyContent(FlexAlign.Center);
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(10)
+    .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
+    .onClick(() => this.onCardToggle('commands'))
+    .accessibilityText(sessionStrings(this.strings.language).addAttachment);
   }
 
   @Builder
@@ -325,7 +343,8 @@ export struct NewSessionComposer {
  */
 @Component
 export struct ComposerMenuLayer {
-  @Prop card: ComposerCardKind = 'none';
+  @State cameraAvailable: boolean = false;
+  @Prop @Watch('checkCamera') card: ComposerCardKind = 'none';
   @Prop geometry: ComposerGeometry;
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
@@ -341,11 +360,13 @@ export struct ComposerMenuLayer {
   @Prop agentId: string = '';
   @Prop config: SessionConfig[] = [];
   @Prop commands: SessionCommand[] = [];
+  @Prop canAttach: boolean = false;
   onPick: (id: string, value: string | boolean) => void = () => {};
   onChooseHost: (hostId: string) => void = () => {};
   onChooseProject: (path: string | null) => void = () => {};
   onChooseAgent: (agentId: string) => void = () => {};
   onPickCommand: (command: SessionCommand) => void = () => {};
+  onPickAttachment: (source: AttachmentSource) => void = () => {};
   onClose: () => void = () => {};
   @State overlayGlobalY: number = 0;
   @State overlayHeight: number = 0;
@@ -485,13 +506,17 @@ export struct ComposerMenuLayer {
     .padding({ left: 12, right: 12, bottom: this.modeBottomMargin() });
   }
 
-  /** The session's slash commands as a card at the + button, in the mode card's spot. */
+  /** Attachments and slash commands share the card at the + button. */
   @Builder
   private CommandsCardLayer() {
     Stack({ alignContent: Alignment.BottomStart }) {
       Column() {
         Scroll() {
           Column() {
+            this.AttachmentRow('photos', sessionStrings(this.strings.language).photos, 'artifacts');
+            this.AttachmentRow('camera', sessionStrings(this.strings.language).camera, 'camera');
+            this.AttachmentRow('files', sessionStrings(this.strings.language).files, 'folder');
+            Divider().color(this.palette.line).margin({ top: 6, bottom: 6 });
             if (this.commands.length === 0) {
               Text(sessionStrings(this.strings.language).noCommands)
                 .fontSize(scaledFont(14, this.textSizeIndex))
@@ -523,6 +548,41 @@ export struct ComposerMenuLayer {
     .width('100%')
     .height('100%')
     .padding({ left: 12, right: 12, bottom: this.modeBottomMargin() });
+  }
+
+  checkCamera(): void {
+    if (this.card !== 'commands') return;
+    const context = this.getUIContext().getHostContext();
+    try {
+      this.cameraAvailable = context !== undefined && canIUse('SystemCapability.Multimedia.Camera.Core') &&
+        camera.getCameraManager(context).getSupportedCameras().length > 0;
+    } catch {
+      this.cameraAvailable = false;
+    }
+  }
+
+  @Builder
+  private AttachmentRow(source: AttachmentSource, label: string, icon: string) {
+    Row({ space: 11 }) {
+      KettuIcon({ icon: icon, iconSize: 18, tint: this.palette.iconInk });
+      Text(label)
+        .fontSize(scaledFont(16, this.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .borderRadius(12)
+    .opacity(this.canAttach && (source !== 'camera' || this.cameraAvailable) ? 1 : 0.45)
+    .enabled(this.canAttach && (source !== 'camera' || this.cameraAvailable))
+    .accessibilityText(label)
+    .accessibilityDescription(this.canAttach ? '' : sessionStrings(this.strings.language).attachmentsUnavailable)
+    .onClick((): void => {
+      if (!this.canAttach) return;
+      this.onClose();
+      this.onPickAttachment(source);
+    });
   }
 
   @Builder

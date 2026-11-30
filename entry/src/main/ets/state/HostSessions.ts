@@ -12,20 +12,20 @@ export class HostSessions {
   private frame: ReturnType<typeof setTimeout> | undefined;
   private updates = new Map<string, LiveSessionUpdate>();
 
-  private readonly send: (message: string) => Promise<void>;
+  private readonly send: (message: string, upload?: Uint8Array) => Promise<void>;
   private readonly publish: (update: LiveSessionUpdate) => void;
 
-  constructor(hostId: string, hostName: string, send: (message: string) => Promise<void>,
+  constructor(hostId: string, hostName: string, send: (message: string, upload?: Uint8Array) => Promise<void>,
     publish: (update: LiveSessionUpdate) => void) {
     this.send = send;
     this.publish = publish;
     this.wire = new LiveSessions(hostId, hostName);
   }
 
-  call(request: LiveSessionRequest): Promise<LiveSessionUpdate> {
+  call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
       this.calls.set(request.id, { resolve, reject });
-      void this.send(JSON.stringify(request)).catch((error: Error) => this.fail(request.id, error));
+      void this.send(JSON.stringify(request), upload).catch((error: Error) => this.fail(request.id, error));
     });
   }
 

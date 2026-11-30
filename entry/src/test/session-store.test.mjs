@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../kettu_kit/src/main/ets/index.ts';
+import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -11,12 +12,12 @@ import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates
 const source = stripTypeScriptTypes(readFileSync(new URL('../main/ets/state/AppStore.ets', import.meta.url), 'utf8')
   .replace(/^@Observed\r?\n/gm, ''))
   .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
-const factory = new Function(...Object.keys(kit), 'HostSessions', 'withSessionChanges', 'withThread', 'util',
+const factory = new Function(...Object.keys(kit), 'HostSessions', 'AttachmentDraft', 'restoredTile', 'withSessionChanges', 'withThread', 'util',
   'readDraft', 'writeDraft', source + '\nreturn AppStore;');
 
 function setup(t, status = 'ready', entries = [], saved = new Map()) {
   const storage = { fail: false };
-  const Store = factory(...Object.values(kit), HostSessions, withSessionChanges, withThread,
+  const Store = factory(...Object.values(kit), HostSessions, AttachmentDraft, restoredTile, withSessionChanges, withThread,
     { generateRandomUUID: randomUUID }, id => saved.get(id) ?? { text: '', held: [] },
     async (id, draft) => {
       if (storage.fail) throw new Error('Disk unavailable');
@@ -42,11 +43,15 @@ function setup(t, status = 'ready', entries = [], saved = new Map()) {
   const client = {
     wire,
     close() { wire.reset(); },
-    async call(request) {
+    async call(request, bytes) {
       calls.push(request);
       if (fixture.fail) {
         const error = fixture.fail(request);
         if (error) throw error;
+      }
+      if (fixture.respond) {
+        const result = await fixture.respond(request, bytes);
+        return wire.receive({ type: 'response', id: request.id, result });
       }
       return wire.receive({ type: 'response', id: request.id,
         result: request.method === 'sessions.queue' ? { itemId: 'queued' } : null });
@@ -239,3 +244,92 @@ test('host initialization failure can retry credential loading with a new link',
   assert.equal(f.store.connections.has('host'), true);
 });
 
+
+test('a removed in-flight upload releases the host record and cannot reappear in the draft', async t => {
+  const f = setup(t);
+  f.store.connections.set('host', { carriesBytes: true });
+  const received = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  f.respond = (request, bytes) => {
+    if (request.method !== 'attachments.add') return null;
+    assert.deepEqual(Array.from(bytes), [65, 66]);
+    received.resolve();
+    return reply.promise;
+  };
+  assert.equal(f.store.attachPaste(f.id, 'host', 'AB', 'en'), true);
+  await received.promise;
+  assert.equal(await f.store.sendMessage(f.id, ''), false);
+  f.store.removeAttachment(f.id, f.store.activeTiles[0].key);
+  reply.resolve({ id: 'record', name: 'Pasted text 1', type: 'text' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.calls.map(r => r.method), ['attachments.add', 'attachments.remove']);
+  assert.deepEqual(f.calls[1].params, { id: 'record' });
+  assert.deepEqual(f.store.activeTiles, []);
+});
+
+test('restored records are checked before attachment-only send and survive offline queueing', async t => {
+  const record = { id: 'record', type: 'file', name: 'design.pdf' };
+  const save = new Map([['host/session', { text: '', held: [], attachments: [record], attachmentHost: 'host' }]]);
+  const f = setup(t, 'ready', [], save);
+  f.store.connections.set('host', { carriesBytes: true });
+  const held = Promise.withResolvers();
+  f.respond = r => r.method === 'attachments.held' ? held.promise : { itemId: 'queued' };
+  f.store.restoreAttachments(f.id, 'host');
+  assert.equal(await f.store.sendMessage(f.id, ''), false);
+  held.resolve(['record']);
+  await new Promise(resolve => setImmediate(resolve));
+  f.store.hosts[0] = { ...f.store.hosts[0], signal: 'reconnecting', connection: 'offline' };
+  assert.equal(await f.store.sendMessage(f.id, ''), true);
+  assert.deepEqual(f.saved.get(f.id).held[0].attachments, [record]);
+  f.store.hosts[0] = { ...f.store.hosts[0], signal: 'connected', connection: 'direct' };
+  await f.store.flushHeld(f.id);
+  assert.deepEqual(f.calls.map(r => r.method), ['attachments.held', 'sessions.queue']);
+  assert.deepEqual(f.calls[1].params.content, [{ type: 'ref', ref: { kind: 'attachment', attachment: record } }]);
+});
+
+test('expired records block sending until removed', async t => {
+  const record = { id: 'expired', type: 'file', name: 'old.zip' };
+  const f = setup(t, 'ready', [], new Map([['host/session', { text: 'hello', held: [], attachments: [record] }]]));
+  f.store.connections.set('host', { carriesBytes: true });
+  f.respond = () => [];
+  f.store.restoreAttachments(f.id, 'host');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.store.activeTiles[0].error, 'attachment_expired');
+  assert.equal(await f.store.sendMessage(f.id, 'hello'), false);
+  f.store.removeAttachment(f.id, 'expired');
+  assert.equal(await f.store.sendMessage(f.id, 'hello'), true);
+});
+
+test('new session attaches only records owned by the selected host', async t => {
+  const record = { id: 'new-file', type: 'text', name: 'notes.md' };
+  const f = setup(t, 'ready', [], new Map([['new-session', {
+    text: '', held: [], attachments: [record], attachmentHost: 'host',
+  }]]));
+  f.store.connections.set('host', { carriesBytes: true });
+  f.respond = request => request.method === 'attachments.held' ? [record.id] :
+    { id: 'new', agentId: 'codex', projectPath: '', status: 'ready' };
+  f.store.restoreAttachments('new-session', 'host');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await f.store.createSession('host', 'codex', null), 'host/new');
+  assert.deepEqual(f.calls[1].params.prompt, [{ type: 'ref', ref: { kind: 'attachment', attachment: record } }]);
+  assert.equal(f.store.newTiles.length, 0);
+});
+
+test('restoring a failed send alongside newer attachments keeps every tile and enforces the send limit', async t => {
+  const f = setup(t);
+  const box = f.store.attachmentBox(f.id, 'host');
+  const tile = i => restoredTile({ id: String(i), type: 'file', name: i + '.pdf' }, false);
+  box.putBack(Array.from({ length: 20 }, (_, i) => tile(i)));
+  f.fail = () => {
+    box.putBack([tile(20)]);
+    return new Error('refused');
+  };
+  assert.equal(await f.store.sendMessage(f.id, ''), false);
+  assert.equal(f.store.activeTiles.length, 21);
+  assert.equal(await f.store.sendMessage(f.id, ''), false);
+  assert.equal(f.calls.length, 1);
+  box.remove('20');
+  f.fail = null;
+  assert.equal(await f.store.sendMessage(f.id, ''), true);
+  assert.equal(f.calls.at(-1).params.content.length, 20);
+});

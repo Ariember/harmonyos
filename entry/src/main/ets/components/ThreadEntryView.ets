@@ -1,5 +1,5 @@
 import { stepTime } from '@kettu/kit';
-import type { ConversationRow, QuestionAnswer, QuestionResult } from '@kettu/kit';
+import type { AttachmentRecord, ConversationRow, QuestionAnswer, QuestionResult } from '@kettu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
@@ -26,6 +26,9 @@ export struct ThreadEntryView {
     ForEach(this.row.entries[0].images ?? [], (source: string) => {
       Image(source).constraintSize({ maxHeight: 260 }).objectFit(ImageFit.Contain).borderRadius(8);
     }, (_source: string, index: number): string => String(index));
+    ForEach(this.row.entries[0].attachments ?? [], (attachment: AttachmentRecord) => {
+      Text(attachment.name).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.threadMuted);
+    }, (attachment: AttachmentRecord, index: number): string => `${index}:${attachment.id}:${attachment.name}`);
   }
 
   @Builder

@@ -1,4 +1,4 @@
-import type { PlanStep, ThreadEntry, ToolKind } from './DomainModels';
+import type { AttachmentRecord, PlanStep, ThreadEntry, ToolKind } from './DomainModels';
 import { parseMarkdown, splitReply } from './Markdown';
 import type { MarkdownBlock } from './Markdown';
 
@@ -76,8 +76,12 @@ export class ConversationRows {
         row.entries.every((entry: ThreadEntry, index: number): boolean => entry === old.entries[index]);
       const imageSources = row.entries[0].images ?? [];
       const oldImages = old?.entries[0].images ?? [];
+      const attachments = row.entries[0].attachments ?? [];
+      const oldAttachments = old?.entries[0].attachments ?? [];
       const sameReply = old !== undefined && row.markdown !== undefined && row.markdown === old.markdown &&
         row.entries[0].kind === old.entries[0].kind && row.entries[0].steered === old.entries[0].steered &&
+        attachments.length === oldAttachments.length && attachments.every((attachment: AttachmentRecord, index: number): boolean =>
+          attachment.id === oldAttachments[index].id && attachment.name === oldAttachments[index].name) &&
         imageSources.length === oldImages.length && imageSources.every((image: string, index: number): boolean => image === oldImages[index]);
       // ArkUI V1 needs a changed key for replaced content and stable keys for untouched rows.
       row.revision = sameEntries || sameReply ? old?.revision : ++this.revision;

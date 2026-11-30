@@ -133,9 +133,13 @@ export class LiveHost {
     this.connection.confirmPairing(matches);
   }
 
-  async send(rawJson: string): Promise<void> {
+  get carriesBytes(): boolean {
+    return this.link?.carriesBytes === true;
+  }
+
+  async send(rawJson: string, upload?: Uint8Array): Promise<void> {
     if (this.link === null) throw new Error('offline');
-    await this.link.send(rawJson);
+    await this.link.send(rawJson, upload);
   }
 
   setForeground(foreground: boolean): void {

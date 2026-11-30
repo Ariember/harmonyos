@@ -159,6 +159,18 @@ export interface PlanStep {
   status: 'pending' | 'in_progress' | 'done';
 }
 
+export interface AttachmentRecord {
+  id: string;
+  type: string;
+  name: string;
+  uri?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+  sent?: string | null;
+  thumb?: string | null;
+  blob?: string | null;
+}
+
 export interface ThreadEntry {
   id: string;
   renderId?: string;
@@ -170,6 +182,7 @@ export interface ThreadEntry {
   durationMs?: number;
   severity?: 'info' | 'warning' | 'error';
   images?: string[];
+  attachments?: AttachmentRecord[];
   stopReason?: string;
   questionResults?: QuestionResult[];
   tool?: ToolStep;
@@ -182,6 +195,7 @@ export interface ThreadEntry {
 export interface QueuedMessage {
   id: string;
   text: string;
+  attachments?: AttachmentRecord[];
   textOnly?: boolean;
   sendable?: boolean;
 }

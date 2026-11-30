@@ -1,10 +1,12 @@
 import type {
-  AgentQuestion, ConfigChoice, DiffFile, DiffLine, PermissionOption, PlanStep, QuestionAnswer, QuestionChoice,
+  AgentQuestion, AttachmentRecord, ConfigChoice, DiffFile, DiffLine, PermissionOption, PlanStep, QuestionAnswer, QuestionChoice,
   QuestionPrompt, QuestionResult, QueuedMessage, SessionCommand, SessionConfig, SessionStatus, SessionSummary, SessionThread,
   ThreadEntry, ToolKind,
 } from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
-import { OptimisticSend } from './OptimisticSend';
+import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
+
+export type { AttachmentRecord } from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
 
 type WireObject = Record<string, unknown>;
 
@@ -46,6 +48,8 @@ export interface LiveSessionUpdate {
   // The id and config of the session sessions.prepare opened, as New session's menus show them.
   preparedSessionId?: string;
   preparedConfig?: SessionConfig[];
+  attachment?: AttachmentRecord;
+  heldAttachments?: string[];
   removedSessionId?: string;
   ack?: LiveSessionAck;
   error?: LiveSessionError;
@@ -119,13 +123,45 @@ function contentText(value: unknown): string {
   }).filter((part: string): boolean => part.length > 0).join('\n');
 }
 
+function attachmentRecord(value: unknown): AttachmentRecord {
+  const raw = object(value);
+  for (const field of ['id', 'type', 'name']) {
+    if (typeof raw[field] !== 'string' || text(raw[field]).trim().length === 0) {
+      throw new Error(`Invalid attachment ${field}`);
+    }
+  }
+  for (const field of ['uri', 'mimeType', 'sent', 'thumb', 'blob']) {
+    if (raw[field] != null && typeof raw[field] !== 'string') throw new Error(`Invalid attachment ${field}`);
+  }
+  if (raw.size != null && (typeof raw.size !== 'number' || !Number.isSafeInteger(raw.size) || raw.size < 0)) {
+    throw new Error('Invalid attachment size');
+  }
+  return { ...raw } as unknown as AttachmentRecord;
+}
+
+function attachmentRecords(value: unknown): AttachmentRecord[] {
+  if (!Array.isArray(value)) return [];
+  const attachments: AttachmentRecord[] = [];
+  for (const item of value) {
+    const part = optionalObject(item);
+    const ref = part?.type === 'ref' ? optionalObject(part.ref) : part;
+    if (ref?.kind === 'attachment') attachments.push(attachmentRecord(ref.attachment));
+  }
+  return attachments;
+}
+
 function imageSources(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const images: string[] = [];
   for (const item of value) {
     const part = optionalObject(item);
     const ref = part?.type === 'ref' ? optionalObject(part.ref) : part;
-    if (ref?.type !== 'image') continue;
+    if (ref?.kind === 'attachment') {
+      const thumb = text(optionalObject(ref.attachment)?.thumb);
+      if (thumb.length <= 12000100 && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(thumb)) images.push(thumb);
+      continue;
+    }
+    if ((ref?.kind ?? ref?.type) !== 'image') continue;
     const mime = text(ref.mimeType);
     const data = text(ref.data);
     if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mime) && data.length > 0 &&
@@ -182,12 +218,12 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
   if (raw.kind === 'user') {
     if (raw.approval === true) return null;
     return { id, kind: 'user', createdAt, text: contentText(raw.content), steered: raw.steered === true,
-      images: imageSources(raw.content) };
+      images: imageSources(raw.content), attachments: attachmentRecords(raw.content) };
   }
   if (raw.kind === 'agent' || raw.kind === 'thought') {
     return { id, kind: raw.kind === 'agent' ? 'assistant' : 'thought', createdAt,
       text: text(raw.markdown), streaming: raw.streaming === true, durationMs: number(raw.durationMs) || undefined,
-      images: imageSources(raw.attachments) };
+      images: imageSources(raw.attachments), attachments: attachmentRecords(raw.attachments) };
   }
   if (raw.kind === 'tool') {
     const category = (['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch'].includes(text(raw.toolKind))
@@ -405,11 +441,10 @@ export class LiveSessions {
   listAgents(): LiveSessionRequest { return this.request('agents.list'); }
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
-    promptText?: string, preparedId?: string): LiveSessionRequest {
+    promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = []): LiveSessionRequest {
     const params: WireObject = { agentId: identifier(agentId), projectPath, options };
-    if (promptText !== undefined && promptText.trim().length > 0) {
-      params.prompt = [{ type: 'text', text: promptText }];
-    }
+    const content = messageContent(promptText ?? '', attachments);
+    if (content.length > 0) params.prompt = content;
     if (preparedId !== undefined && preparedId.length > 0) params.preparedId = preparedId;
     return this.request('sessions.create', params);
   }
@@ -458,12 +493,26 @@ export class LiveSessions {
     return this.request('sessions.unwatch', { sessionId });
   }
 
-  sendText(sessionId: string, message: string): LiveSessionRequest {
-    return this.textRequest('sessions.prompt', sessionId, message);
+  sendText(sessionId: string, message: string, attachments: AttachmentRecord[] = []): LiveSessionRequest {
+    return this.textRequest('sessions.prompt', sessionId, message, attachments);
   }
 
-  queueText(sessionId: string, message: string): LiveSessionRequest {
-    return this.textRequest('sessions.queue', sessionId, message);
+  queueText(sessionId: string, message: string, attachments: AttachmentRecord[] = []): LiveSessionRequest {
+    return this.textRequest('sessions.queue', sessionId, message, attachments);
+  }
+
+  addAttachment(name: string, mimeType: string, thumb: string | null): LiveSessionRequest {
+    if (name.trim().length === 0) throw new Error('Attachment name is empty');
+    if (mimeType.trim().length === 0) throw new Error('Attachment MIME type is empty');
+    return this.request('attachments.add', { source: { bytes: null, name, mimeType }, thumb });
+  }
+
+  heldAttachments(ids: string[]): LiveSessionRequest {
+    return this.request('attachments.held', { ids: ids.map(identifier) });
+  }
+
+  removeAttachment(id: string): LiveSessionRequest {
+    return this.request('attachments.remove', { id: identifier(id) });
   }
 
   page(sessionId: string, before: number): LiveSessionRequest {
@@ -497,7 +546,7 @@ export class LiveSessions {
   hasOptimistic(sessionId: string): boolean { return this.optimistic.get(sessionId)?.waiting === true; }
 
   beginOptimistic(sessionId: string, id: string, message: string, steered: boolean, at: number,
-    receipt?: OptimisticReceipt): SessionThread | undefined {
+    receipt?: OptimisticReceipt, attachments: AttachmentRecord[] = []): SessionThread | undefined {
     const thread = this.threads.get(sessionId);
     if (thread === undefined) return undefined;
     let queue = this.optimistic.get(sessionId);
@@ -505,7 +554,7 @@ export class LiveSessions {
       queue = new OptimisticSend();
       this.optimistic.set(sessionId, queue);
     }
-    queue.append(thread.entries, id, message, steered, at, receipt);
+    queue.append(thread.entries, id, message, steered, at, receipt, attachments);
     return this.mapThread(thread);
   }
 
@@ -518,10 +567,11 @@ export class LiveSessions {
     return thread === undefined ? undefined : this.mapThread(thread);
   }
 
-  private textRequest(method: string, sessionId: string, message: string): LiveSessionRequest {
+  private textRequest(method: string, sessionId: string, message: string, attachments: AttachmentRecord[]): LiveSessionRequest {
     identifier(sessionId);
-    if (message.trim().length === 0) throw new Error('Message text is empty');
-    return this.request(method, { sessionId, content: [{ type: 'text', text: message }] });
+    const content = messageContent(message, attachments);
+    if (content.length === 0) throw new Error('Message text is empty');
+    return this.request(method, { sessionId, content });
   }
 
   // Clear pending requests on transport loss. Request IDs stay monotonic to reject late replies.
@@ -633,6 +683,8 @@ export class LiveSessions {
 
   private response(pending: PendingRequest, result: unknown): LiveSessionUpdate {
     const request = pending.request;
+    if (request.method === 'attachments.add') return { attachment: attachmentRecord(result) };
+    if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };
     if (request.method === 'sessions.list') {
       if (request.id < this.latestListId) return {};
       let summaries: Map<string, WireObject>;
@@ -778,10 +830,14 @@ export class LiveSessions {
     const queuedMessages = array(raw.session.queue ?? []).map((item: unknown): QueuedMessage => {
       const queued = object(item);
       const content = array(queued.content ?? []);
-      return { id: identifier(queued.id), text: contentText(content),
+      const attachments = attachmentRecords(content);
+      const message: QueuedMessage = { id: identifier(queued.id),
+        text: [contentText(content), ...attachments.map((attachment: AttachmentRecord): string => attachment.name)].filter(Boolean).join('\n'),
         textOnly: content.length > 0 && content.every((value: unknown): boolean => object(value).type === 'text'),
         sendable: content.length > 0 && queued.approval !== true && queued.kettu !== true &&
           optionalObject(queued.from)?.ended == null };
+      if (attachments.length > 0) message.attachments = attachments;
+      return message;
     });
     const config = configOptions(raw.session.config);
     const usage = optionalObject(raw.session.usage);
