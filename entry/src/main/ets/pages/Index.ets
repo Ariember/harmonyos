@@ -27,13 +27,15 @@ import { ArtifactsTabView } from './ArtifactsTabView';
 import { BotsTabView } from './BotsTabView';
 import { HomeSessionsTab } from './HomeSessionsTab';
 import { HostsView } from './HostsView';
+import { NewSessionPage } from './NewSessionPage';
+import { OverviewPage } from './OverviewPage';
 import { PairingSheet } from './PairingSheet';
 import { SessionDetailPage } from './SessionDetailPage';
 import { SettingsPage, YouSubPage } from './SettingsPage';
 import { UsageTabView } from './UsageTabView';
 import { WelcomeView } from './WelcomeView';
 
-type OverlayRoute = 'none' | 'session' | 'hosts' | 'settings';
+type OverlayRoute = 'none' | 'session' | 'hosts' | 'settings' | 'create' | 'overview';
 
 interface DockTab {
   index: number;
@@ -69,10 +71,12 @@ struct Index {
   @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
   @StorageLink(TOP_INSET_KEY) topInset: number = 0;
   @StorageLink(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @StorageLink(PENDING_PAIRING_LINK_KEY) pendingPairingLink: string = '';
+  @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
   @State currentTab: number = 0;
   @State overlayRoute: OverlayRoute = 'none';
+  // Session detail reached from the Overview returns there instead of the home shell.
+  @State returnToOverview: boolean = false;
   @State viewportWidth: number = 390;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
@@ -135,7 +139,16 @@ struct Index {
       this.closeSearch();
       return true;
     }
+    if (this.overlayRoute === 'session' && this.returnToOverview) {
+      this.returnToOverview = false;
+      this.store.closeSession();
+      this.overlayRoute = 'overview';
+      return true;
+    }
     if (this.overlayRoute !== 'none') {
+      if (this.overlayRoute === 'session') {
+        this.store.closeSession();
+      }
       this.overlayRoute = 'none';
       return true;
     }
@@ -186,6 +199,15 @@ struct Index {
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/source_serif_4.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
     this.syncStatusBar();
+    this.store.restoreHosts();
+    this.consumePairingLink();
+  }
+
+  aboutToDisappear(): void {
+    this.store.closeConnections();
+  }
+
+  consumePairingLink(): void {
     if (this.pendingPairingLink.length > 0) {
       const link = this.pendingPairingLink;
       this.pendingPairingLink = '';
@@ -208,6 +230,15 @@ struct Index {
             this.store.enableDemoMode();
           },
         });
+      } else if (this.overlayRoute === 'create') {
+        NewSessionPage({
+          store: this.store, palette: this.palette(), strings: this.strings(),
+          onBack: () => { this.overlayRoute = 'none'; },
+          onCreated: (id: string) => {
+            this.store.openSession(id);
+            this.overlayRoute = this.isSplitLayout() ? 'none' : 'session';
+          },
+        });
       } else if (this.overlayRoute === 'hosts') {
         HostsView({
           store: this.store,
@@ -215,6 +246,25 @@ struct Index {
           strings: this.strings(),
           onBack: () => {
             this.overlayRoute = 'none';
+          },
+        });
+      } else if (this.overlayRoute === 'overview') {
+        OverviewPage({
+          store: this.store,
+          palette: this.palette(),
+          strings: this.strings(),
+          isDark: this.isDark(),
+          onBack: () => {
+            this.overlayRoute = 'none';
+          },
+          onOpenSession: (sessionId: string) => {
+            void this.store.openSession(sessionId);
+            if (this.isSplitLayout()) {
+              this.overlayRoute = 'none';
+            } else {
+              this.returnToOverview = true;
+              this.overlayRoute = 'session';
+            }
           },
         });
       } else if (this.overlayRoute === 'settings') {
@@ -241,7 +291,13 @@ struct Index {
           strings: this.strings(),
           showBackButton: true,
           onBack: () => {
-            this.overlayRoute = 'none';
+            this.store.closeSession();
+            if (this.returnToOverview) {
+              this.returnToOverview = false;
+              this.overlayRoute = 'overview';
+            } else {
+              this.overlayRoute = 'none';
+            }
           },
         });
       } else if (this.isSplitLayout()) {
@@ -337,7 +393,7 @@ struct Index {
                 isDark: this.isDark(),
                 bottomSpace: this.dockSpace(),
                 onSelectSession: (sessionId: string) => {
-                  this.store.activeSessionId = sessionId;
+                  this.store.openSession(sessionId);
                   if (!this.isSplitLayout()) {
                     this.overlayRoute = 'session';
                   }
@@ -496,7 +552,7 @@ struct Index {
               content: {
                 icon: $r('sys.symbol.square_grid_2x2'),
                 label: this.strings().navOverview,
-                action: () => { this.overlayRoute = 'hosts'; },
+                action: () => { this.overlayRoute = 'overview'; },
               },
               badge: this.store.needsYouTotal > 0 ? { count: this.store.needsYouTotal } : undefined,
             }, {
@@ -567,8 +623,10 @@ struct Index {
     .onClick(() => {
       if (this.store.hosts.length === 0 && !this.store.demoMode) {
         this.store.openPairingSheet();
+      } else if (this.store.demoMode) {
+        this.getUIContext().getPromptAction().showToast({ message: this.strings().demoCreate });
       } else {
-        this.getUIContext().getPromptAction().showToast({ message: this.strings().newSessionSoon });
+        this.overlayRoute = 'create';
       }
     });
   }
