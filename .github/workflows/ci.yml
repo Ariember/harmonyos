@@ -1,0 +1,40 @@
+name: CI
+
+# Pull requests only: a merge to main is the commit its pull request already checked.
+on:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kettu-kit:
+    name: kettu_kit protocol & vector tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run kettu_kit test suite
+        run: npm test --prefix kettu_kit
+
+  hap:
+    name: Compile entry HAP (unsigned)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install libGL for the HarmonyOS toolchain
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev
+      - name: Set up HarmonyOS command line tools (API 23)
+        uses: ErBWs/setup-ohos@v2
+        with:
+          version: 6.1.0.818
+          cache: true
+      - name: Install ohpm dependencies
+        run: ohpm install --all
+      - name: Assemble the entry HAP
+        run: hvigorw assembleHap --mode module -p module=entry@default -p product=default -p buildMode=debug --no-daemon
