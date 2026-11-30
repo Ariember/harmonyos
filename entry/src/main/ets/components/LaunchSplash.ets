@@ -60,6 +60,10 @@ export struct LaunchSplash {
   @State wordScale: number = 0.94;
   @State tagOpacity: number = 0;
   @State tagLift: number = 10;
+  // Screen size in vp for pixel-exact radial washes (string percentages misrender as a
+  // centered box on this API level). Cached in aboutToAppear: build() may hold no statements.
+  @State screenW: number = 390;
+  @State screenH: number = 844;
 
   // Vertical travel (vp) from screen center to the snow fox frame center, negative is up.
   private snowFoxDy(): number {
@@ -73,6 +77,14 @@ export struct LaunchSplash {
   }
 
   aboutToAppear(): void {
+    try {
+      const d = display.getDefaultDisplaySync();
+      const density = Math.max(1, d.densityPixels);
+      this.screenW = d.width / density;
+      this.screenH = d.height / density;
+    } catch {
+      // Keep the phone-sized defaults.
+    }
     setTimeout(() => this.foxSettles(), 30);
     setTimeout(() => this.bloom(), 40);
     setTimeout(() => this.wordsEnter(), 480);
@@ -161,30 +173,15 @@ export struct LaunchSplash {
     });
   }
 
-  // Screen size in vp for pixel-exact radial washes (string percentages misrender as a
-  // centered box on this API level).
-  private screenSize(): number[] {
-    try {
-      const d = display.getDefaultDisplaySync();
-      const density = Math.max(1, d.densityPixels);
-      return [d.width / density, d.height / density];
-    } catch {
-      return [390, 844];
-    }
-  }
-
   build() {
-    const size = this.screenSize();
-    const w = size[0];
-    const h = size[1];
     Stack({ alignContent: Alignment.Center }) {
       // Ambient washes: soft radial glows blooming behind the fox.
       Column()
         .width('100%')
         .height('100%')
         .radialGradient({
-          center: [w * 0.5, h * 0.47],
-          radius: Math.max(w, h) * 0.62,
+          center: [this.screenW * 0.5, this.screenH * 0.47],
+          radius: Math.max(this.screenW, this.screenH) * 0.62,
           colors: [[this.dark ? '#5CFF6B2B' : '#45FF6B2B', 0], ['#00FF6B2B', 1]],
         })
         .opacity(this.washWarmOpacity)
@@ -193,8 +190,8 @@ export struct LaunchSplash {
         .width('100%')
         .height('100%')
         .radialGradient({
-          center: [w * 0.5, h * 0.52],
-          radius: Math.max(w, h) * 0.8,
+          center: [this.screenW * 0.5, this.screenH * 0.52],
+          radius: Math.max(this.screenW, this.screenH) * 0.8,
           colors: [[this.dark ? '#40F2581B' : '#2BF2581B', 0], ['#00F2581B', 1]],
         })
         .opacity(this.washRoseOpacity)
