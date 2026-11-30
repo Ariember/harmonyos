@@ -1,10 +1,10 @@
 // Root ArkUI entry page matching Kettu for iOS MainView:
-// - Welcome gate before pairing / demo
+// - Welcome gate before pairing
 // - 4-tab shell (Sessions, Bots, Artifacts, Usage) on phones
 // - Split master-detail layout on tablets & unfolded foldables (>= 720vp)
 // - Modal PairingSheet overlay and pushed Hosts / Settings / SessionDetail routes
 
-import { ComponentContent, window } from '@kit.ArkUI';
+import { ComponentContent, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import type { BotSummary, HostSummary } from '@kettu/kit';
 import {
   BOTTOM_INSET_KEY,
@@ -199,6 +199,7 @@ struct Index {
   }
 
   aboutToAppear(): void {
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     const font = this.getUIContext().getFont();
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/source_serif_4.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
@@ -240,13 +241,11 @@ struct Index {
           isDark: this.isDark(),
           topInset: this.topInset,
           bottomInset: this.bottomInset,
-          onTryDemo: () => {
-            this.store.enableDemoMode();
-          },
         });
       } else if (this.overlayRoute === 'create') {
         NewSessionPage({
           store: this.store, palette: this.palette(), strings: this.strings(),
+          isDark: this.isDark(), topInset: this.topInset,
           onBack: () => { this.overlayRoute = 'none'; },
           onCreated: (id: string) => {
             this.store.openSession(id);
@@ -304,6 +303,8 @@ struct Index {
           palette: this.palette(),
           strings: this.strings(),
           showBackButton: true,
+          isDark: this.isDark(),
+          topInset: this.topInset,
           onBack: () => {
             this.store.closeSession();
             if (this.returnToOverview) {
@@ -331,6 +332,8 @@ struct Index {
                 palette: this.palette(),
                 strings: this.strings(),
                 showBackButton: false,
+                isDark: this.isDark(),
+                topInset: this.topInset,
               });
             } else {
               Column({ space: 8 }) {
@@ -635,10 +638,8 @@ struct Index {
     .height('100%')
     .accessibilityText(this.strings().newSession)
     .onClick(() => {
-      if (this.store.hosts.length === 0 && !this.store.demoMode) {
+      if (this.store.hosts.length === 0) {
         this.store.openPairingSheet();
-      } else if (this.store.demoMode) {
-        this.getUIContext().getPromptAction().showToast({ message: this.strings().demoCreate });
       } else {
         this.overlayRoute = 'create';
       }

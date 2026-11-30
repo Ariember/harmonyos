@@ -1,15 +1,8 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
 import {
-  applyThreadPatch,
   ArtifactSummary,
   BotSummary,
-  createDemoArtifacts,
-  createDemoBots,
-  createDemoHosts,
-  createDemoPlanLimits,
-  createDemoSessions,
-  createDemoThreads,
   ConversationRow,
   ConversationRows,
   HostSummary,
@@ -24,14 +17,13 @@ import {
   RELAY_URL,
   SessionSummary,
   SessionThread,
-  ThreadEntry,
   ToolTimes,
   UsagePlanLimit,
 } from '@kettu/kit';
 import { accountSession } from './AccountState';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
-import type { LiveAgent, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
+import type { LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import { HostSessions } from './HostSessions';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
@@ -53,6 +45,11 @@ export function resolveLanguage(preference: LanguagePreference, systemLanguage: 
   return systemLanguage.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
 }
 
+export interface PreparedSessionInfo {
+  id: string;
+  config: SessionConfig[];
+}
+
 export interface PairingFlowState {
   active: boolean;
   step: 'input' | 'connecting' | 'verifying' | 'paired' | 'error';
@@ -70,12 +67,18 @@ interface DeferredConfig {
   value: string | boolean;
 }
 
+// Only the composer observes edits to the selected session's draft.
+@Observed
+export class ActiveDraft implements SessionDraft {
+  text: string = '';
+  held: HeldMessage[] = [];
+}
+
 @Observed
 export class AppStore {
-  demoMode: boolean = false;
   themePreference: ThemePreference = 'system';
   languagePreference: LanguagePreference = 'system';
-  // Set once the onboarding is left (paired, demo, or "Skip for now"), as Android's finishWelcome().
+  // Set once the onboarding is left (paired or "Skip for now"), as Android's finishWelcome().
   onboardingFinished: boolean = false;
   onboardingStep: OnboardingStep = 'welcome';
   textSizeIndex: number = 2;
@@ -120,8 +123,7 @@ export class AppStore {
   private readonly conversationBuilder: ConversationRows = new ConversationRows();
   activeSummary: SessionSummary | undefined = undefined;
   activeHost: HostSummary | undefined = undefined;
-  draft: string = '';
-  heldMessages: HeldMessage[] = [];
+  readonly activeDraft: ActiveDraft = new ActiveDraft();
   sessionIssue: string = '';
   queuedSend: string = '';
   pageLoading: boolean = false;
@@ -138,7 +140,7 @@ export class AppStore {
   private sessionIssues: Map<string, string> = new Map();
 
   get hasWorkspace(): boolean {
-    return this.demoMode || this.hosts.length > 0;
+    return this.hosts.length > 0;
   }
 
   get showsOnboarding(): boolean {
@@ -158,32 +160,6 @@ export class AppStore {
       }
     }
     return count;
-  }
-
-  enableDemoMode(): void {
-    this.closeConnections();
-    this.demoMode = true;
-    this.selectedHostId = null;
-    this.activeSessionId = null;
-    this.hosts = createDemoHosts();
-    this.sessions = createDemoSessions();
-    this.threads = createDemoThreads();
-    this.planLimits = createDemoPlanLimits();
-    this.bots = createDemoBots();
-    this.artifacts = createDemoArtifacts();
-  }
-
-  disableDemoMode(): void {
-    this.demoMode = false;
-    this.hosts = [];
-    this.sessions = [];
-    this.threads = {};
-    this.planLimits = [];
-    this.bots = [];
-    this.artifacts = [];
-    this.activeSessionId = null;
-    this.selectedHostId = null;
-    void this.restoreHosts();
   }
 
   findSession(sessionId: string): SessionSummary | undefined {
@@ -270,79 +246,20 @@ export class AppStore {
   }
 
   async resolvePermission(sessionId: string, requestId: string, optionId: string, note?: string): Promise<void> {
-    if (!this.demoMode) {
-      const target = this.target(sessionId);
-      if (target !== undefined) await this.call(sessionId, target, target.client.wire.respond(target.id, requestId, optionId, note));
-      return;
-    }
-    const current = this.getThread(sessionId);
-    const updated = applyThreadPatch(current, {
-      type: 'permission.resolve',
-      requestId,
-      optionId,
-    });
-    const waiting = updated.entries.some((entry: ThreadEntry): boolean =>
-      (entry.permission !== undefined && entry.permission.resolvedOptionId === undefined) ||
-      (entry.question !== undefined && !entry.question.submitted));
-    this.installThread(sessionId, withSessionChanges(updated, { status: waiting ? 'awaiting_permission' : 'running' }));
-
-    this.sessions = this.sessions.map((s): SessionSummary => {
-      if (s.id !== sessionId) {
-        return s;
-      }
-      const nextCount = Math.max(0, s.pendingRequestCount - 1);
-      return withSessionChanges(s, {
-        pendingRequestCount: nextCount,
-        phase: nextCount === 0 ? 'running' : 'needs_you',
-        needsYouReason: nextCount === 0 ? undefined : s.needsYouReason,
-        updatedAt: Date.now(),
-      });
-    });
-    this.syncSelection();
+    const target = this.target(sessionId);
+    if (target !== undefined) await this.call(sessionId, target, target.client.wire.respond(target.id, requestId, optionId, note));
   }
 
   async submitQuestion(sessionId: string, requestId: string, answers: QuestionAnswer[]): Promise<void> {
-    if (!this.demoMode) {
-      const target = this.target(sessionId);
-      if (target !== undefined) await this.call(sessionId, target, target.client.wire.answer(target.id, requestId, answers));
-      return;
-    }
-    const question = this.getThread(sessionId).entries.find((entry: ThreadEntry): boolean => entry.question?.requestId === requestId)?.question;
-    const selectedIds = answers[0]?.choices.map((index: number): string => question?.choices[index]?.id ?? '') ?? [];
-    const current = this.getThread(sessionId);
-    const updated = applyThreadPatch(current, {
-      type: 'question.submit',
-      requestId,
-      selectedIds,
-      customAnswer: answers[0]?.text,
-    });
-    const waiting = updated.entries.some((entry: ThreadEntry): boolean =>
-      (entry.permission !== undefined && entry.permission.resolvedOptionId === undefined) ||
-      (entry.question !== undefined && !entry.question.submitted));
-    this.installThread(sessionId, withSessionChanges(updated, { status: waiting ? 'awaiting_permission' : 'ready' }));
-
-    this.sessions = this.sessions.map((s): SessionSummary => {
-      if (s.id !== sessionId) {
-        return s;
-      }
-      const nextCount = Math.max(0, s.pendingRequestCount - 1);
-      return withSessionChanges(s, {
-        pendingRequestCount: nextCount,
-        phase: nextCount === 0 ? 'idle' : 'needs_you',
-        needsYouReason: nextCount === 0 ? undefined : s.needsYouReason,
-        updatedAt: Date.now(),
-      });
-    });
-    this.syncSelection();
+    const target = this.target(sessionId);
+    if (target !== undefined) await this.call(sessionId, target, target.client.wire.answer(target.id, requestId, answers));
   }
 
   private loadDraft(id: string): SessionDraft {
     const cached = this.drafts.get(id);
     if (cached !== undefined) return cached;
     let draft: SessionDraft = { text: '', held: [] };
-    if (!this.demoMode) {
-      try { draft = readDraft(id); } catch { this.issue(id, 'draft'); }
-    }
+    try { draft = readDraft(id); } catch { this.issue(id, 'draft'); }
     const uncertain = draft.held.filter((item: HeldMessage): boolean => item.sending === true);
     if (uncertain.length > 0) {
       draft = { text: uncertain.map((item: HeldMessage): string => item.text).concat([draft.text]).filter(Boolean).join('\n\n'),
@@ -357,7 +274,6 @@ export class AppStore {
     const state = this.loadDraft(id);
     if (state.text === text) return;
     this.updateDraft(id, { text, held: state.held });
-    if (this.demoMode) return;
     clearTimeout(this.draftTimers.get(id));
     this.draftTimers.set(id, setTimeout((): void => { void this.persistDraft(id); }, 1000));
   }
@@ -365,8 +281,8 @@ export class AppStore {
   private updateDraft(id: string, draft: SessionDraft): void {
     this.drafts.set(id, draft);
     if (id === this.activeSessionId) {
-      this.draft = draft.text;
-      this.heldMessages = draft.held;
+      this.activeDraft.text = draft.text;
+      this.activeDraft.held = draft.held;
     }
   }
 
@@ -374,7 +290,7 @@ export class AppStore {
     clearTimeout(this.draftTimers.get(id));
     this.draftTimers.delete(id);
     try {
-      if (!this.demoMode) await writeDraft(id, this.loadDraft(id));
+      await writeDraft(id, this.loadDraft(id));
       return true;
     } catch {
       this.issue(id, 'draft');
@@ -397,15 +313,6 @@ export class AppStore {
       this.updateDraft(sessionId, { text: current.text, held: current.held.filter((held: HeldMessage): boolean => held.id !== item.id) });
       this.putBack(sessionId, message);
       return false;
-    }
-    if (this.demoMode) {
-      setTimeout((): void => {
-        if (!this.demoMode) return;
-        this.hosts = this.hosts.map((host: HostSummary): HostSummary => host.id === this.findSession(sessionId)?.hostId
-          ? withSessionChanges(host, { signal: 'connected', connection: 'direct', restoredAt: Date.now() }) : host);
-        this.syncSelection();
-        this.scheduleHeld(sessionId);
-      }, 2000);
     }
     return true;
   }
@@ -447,9 +354,7 @@ export class AppStore {
               item.id === first.id ? { id: item.id, text: item.text } : item) });
             break;
           }
-          if (this.demoMode) {
-            this.addDemoMessage(id, first.text, false);
-          } else if (target !== undefined) {
+          if (target !== undefined) {
             await target.client.call(target.client.wire.queueText(target.id, first.text));
           } else break;
           const latest = this.loadDraft(id);
@@ -487,7 +392,7 @@ export class AppStore {
       return false;
     }
     const target = this.target(sessionId);
-    if (!this.demoMode && target === undefined && this.isLive(sessionId)) return false;
+    if (target === undefined && this.isLive(sessionId)) return false;
     const taken = this.loadDraft(sessionId).text;
     this.clearIssue(sessionId);
     if (taken.trim() === trimmed) this.setDraft(sessionId, '');
@@ -495,10 +400,6 @@ export class AppStore {
       const saved = await this.queueHeld(sessionId, trimmed);
       if (this.isLive(sessionId)) this.scheduleHeld(sessionId);
       return saved;
-    }
-    if (this.demoMode) {
-      this.addDemoMessage(sessionId, trimmed, this.running(sessionId) && action === 'send');
-      return true;
     }
     if (target === undefined) return false;
     const client = target.client;
@@ -545,33 +446,6 @@ export class AppStore {
     }
   }
 
-  private addDemoMessage(sessionId: string, text: string, queued: boolean): void {
-    const current = this.getThread(sessionId);
-    let updated: SessionThread;
-    if (queued) {
-      updated = applyThreadPatch(current, { type: 'queue.push', id: util.generateRandomUUID(), text });
-    } else {
-      updated = applyThreadPatch(current, {
-        type: 'entry.add',
-        entry: {
-          id: `u-${util.generateRandomUUID()}`,
-          kind: 'user',
-          createdAt: Date.now(),
-          text,
-        },
-      });
-    }
-    this.installThread(sessionId, updated);
-
-    this.sessions = this.sessions.map((s): SessionSummary => {
-      if (s.id !== sessionId) {
-        return s;
-      }
-      return withSessionChanges(s, { updatedAt: Date.now(), unread: false });
-    });
-    this.syncSelection();
-  }
-
   running(id: string): boolean {
     const status = this.getThread(id).status;
     const session = this.findSession(id);
@@ -581,7 +455,7 @@ export class AppStore {
 
   isLive(id: string): boolean {
     const host = this.hosts.find((host: HostSummary): boolean => host.id === this.findSession(id)?.hostId);
-    return this.signal(host) === 'connected' && (this.demoMode || this.readySession === id);
+    return this.signal(host) === 'connected' && this.readySession === id;
   }
 
   private signal(host?: HostSummary): HostSignal {
@@ -592,7 +466,7 @@ export class AppStore {
     const session = this.findSession(id);
     if (session === undefined) return false;
     const status = this.getThread(id).status;
-    if (status === 'starting' || status === 'closed' || status === 'auth_required') return false;
+    if (status === 'starting' || status === 'auth_required') return false;
     const signal = this.signal(this.hosts.find((host: HostSummary): boolean => host.id === session.hostId));
     return this.isLive(id) || signal === 'reconnecting' || signal === 'connecting';
   }
@@ -601,13 +475,6 @@ export class AppStore {
     const thread = this.getThread(id);
     const option = thread.config?.find((item: SessionConfig): boolean => item.id === optionId);
     if (option === undefined || (option.idleOnly === true && this.running(id))) return;
-    if (this.demoMode) {
-      this.installThread(id, withSessionChanges(thread, {
-        config: thread.config?.map((item: SessionConfig): SessionConfig =>
-          item.id === optionId ? withSessionChanges(item, { value }) : item),
-      }));
-      return;
-    }
     const target = this.target(id);
     if (target === undefined || !this.isLive(id)) return;
     let overrides = this.configOverrides.get(id);
@@ -630,17 +497,6 @@ export class AppStore {
 
   async sessionAction(id: string, action: 'cancel' | 'resumeQueue' | 'retry'): Promise<void> {
     if (!this.isLive(id)) return;
-    const thread = this.getThread(id);
-    if (this.demoMode) {
-      if (action === 'cancel') {
-        this.installThread(id, withSessionChanges(thread, { status: 'ready' }));
-        this.sessions = this.sessions.map((session: SessionSummary): SessionSummary =>
-          session.id === id ? withSessionChanges(session, { phase: 'idle', pendingRequestCount: 0 }) : session);
-        this.syncSelection();
-      }
-      if (action === 'resumeQueue') this.installThread(id, withSessionChanges(thread, { queuePaused: false }));
-      return;
-    }
     const target = this.target(id);
     if (target !== undefined) await this.call(id, target, target.client.wire.sessionAction(action, target.id));
   }
@@ -660,13 +516,6 @@ export class AppStore {
   async queueAction(id: string, item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> {
     if (!this.isLive(id) || (action === 'edit' && item.textOnly !== true)) return;
     this.clearIssue(id);
-    if (this.demoMode) {
-      const thread = this.getThread(id);
-      this.installThread(id, withSessionChanges(thread, { queuedMessages: thread.queuedMessages.filter((row) => row.id !== item.id) }));
-      if (action === 'sendNow') this.addDemoMessage(id, item.text, false);
-      if (action === 'edit') this.putBack(id, item.text);
-      return;
-    }
     const target = this.target(id);
     if (target === undefined) return;
     try {
@@ -750,8 +599,8 @@ export class AppStore {
     this.conversation = [];
     this.toolTimes.update('', [], Date.now());
     this.syncSelection();
-    this.draft = '';
-    this.heldMessages = [];
+    this.activeDraft.text = '';
+    this.activeDraft.held = [];
     this.queuedSend = '';
     this.pageLoading = false;
     clearTimeout(this.heldTimer);
@@ -776,7 +625,6 @@ export class AppStore {
     this.queuedSend = this.queueSends.get(id) ?? '';
     this.pageLoading = this.loadingPage.has(id);
     this.scheduleHeld(id);
-    if (this.demoMode) { return; }
     if (this.signal(this.activeHost) === 'connected') await this.loadSession(id);
   }
 
@@ -809,7 +657,7 @@ export class AppStore {
       await this.reconnect(session.hostId);
       return;
     }
-    if (!this.demoMode) await this.loadSession(id);
+    await this.loadSession(id);
   }
 
   async availableAgents(hostId: string): Promise<LiveAgent[]> {
@@ -818,10 +666,54 @@ export class AppStore {
     return (await client.call(client.wire.listAgents())).agents ?? [];
   }
 
-  async createSession(hostId: string, agentId: string, path: string | null): Promise<string> {
+  // The projects registered on a host, as New session's project menu lists them. Hosts before
+  // projects.list answer unknown_method: an empty list rather than a failure.
+  async listProjects(hostId: string): Promise<LiveProject[]> {
     const client = this.clients.get(hostId);
     if (!client) { throw new Error('Host is offline'); }
-    const response = await client.call(client.wire.createSession(agentId, path));
+    try {
+      return (await client.call(client.wire.listProjects())).projects ?? [];
+    } catch (error) {
+      if ((error as Error).message.includes('unknown_method')) { return []; }
+      throw error instanceof Error ? error : new Error('Host request failed');
+    }
+  }
+
+  // Opens the prepared session New session's menus read their options from. Hosts before
+  // sessions.prepare answer unknown_method: no config, and the session starts without one.
+  async prepareSession(hostId: string, agentId: string, path: string | null,
+    options: Record<string, string | boolean> = {}): Promise<PreparedSessionInfo | null> {
+    const client = this.clients.get(hostId);
+    if (!client) { throw new Error('Host is offline'); }
+    try {
+      const response = await client.call(client.wire.prepareSession(agentId, path, options));
+      if (response.preparedSessionId === undefined) { return null; }
+      return { id: response.preparedSessionId, config: response.preparedConfig ?? [] };
+    } catch (error) {
+      if ((error as Error).message.includes('unknown_method')) { return null; }
+      throw error instanceof Error ? error : new Error('Host request failed');
+    }
+  }
+
+  // Sets one option of the prepared session, so its menus follow what was picked.
+  async setPreparedConfig(hostId: string, sessionId: string, optionId: string, value: string | boolean): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client) { return; }
+    try { await client.call(client.wire.setConfig(sessionId, optionId, value)); } catch { /* A hint, not a command. */ }
+  }
+
+  // Removes the prepared session New session's page leaves unused; one already started is left.
+  async discardSession(hostId: string, sessionId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client) { return; }
+    try { await client.call(client.wire.discardSession(sessionId)); } catch { /* The host drops it with the connection. */ }
+  }
+
+  async createSession(hostId: string, agentId: string, path: string | null,
+    options: Record<string, string | boolean> = {}, promptText?: string, preparedId?: string): Promise<string> {
+    const client = this.clients.get(hostId);
+    if (!client) { throw new Error('Host is offline'); }
+    const response = await client.call(client.wire.createSession(agentId, path, options, promptText, preparedId));
     if (!response.summary) { throw new Error('Missing session'); }
     return hostId + '/' + response.summary.id;
   }
@@ -890,11 +782,11 @@ export class AppStore {
         this.clients.get(id)?.close();
         this.clients.delete(id);
         const host = this.savedHosts.get(id);
-        if (host && !this.demoMode) { this.showHost(host, 'unreachable'); }
+        if (host) { this.showHost(host, 'unreachable'); }
         if (this.activeSessionId?.startsWith(id + '/')) this.readySession = null;
       },
       onState: (signal: HostSignal, reason?: string): void => {
-        if (this.connections.get(id) !== link || this.demoMode || signal === 'connected') return;
+        if (this.connections.get(id) !== link || signal === 'connected') return;
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
@@ -946,7 +838,7 @@ export class AppStore {
     const generation = this.hostGeneration;
     try {
       const hosts = await LiveHost.loadPairedHosts();
-      if (this.demoMode || generation !== this.hostGeneration) { return; }
+      if (generation !== this.hostGeneration) { return; }
       for (const host of hosts) {
         if (this.connections.has(host.id)) { continue; }
         this.savedHosts.set(host.id, host);
@@ -958,7 +850,7 @@ export class AppStore {
 
   async reconnect(id: string): Promise<void> {
     const host = this.savedHosts.get(id);
-    if (this.demoMode || !host) { return; }
+    if (!host) { return; }
     const existing = this.connections.get(id);
     if (existing !== undefined) {
       existing.retry();
@@ -996,7 +888,6 @@ export class AppStore {
       const host = await link.pair(rawLink.trim());
       if (this.pendingPair !== link) { return false; }
       this.pendingPair = null;
-      if (this.demoMode) { this.disableDemoMode(); }
       const existing = this.connections.get(host.id);
       this.connections.delete(host.id);
       existing?.disconnect();
@@ -1024,24 +915,22 @@ export class AppStore {
   }
 
   async removeHost(hostId: string): Promise<void> {
-    if (!this.demoMode) {
-      try { await LiveHost.forgetHost(hostId); } catch {
-        this.listError = true;
-        return;
-      }
-      this.savedHosts.delete(hostId);
-      const link = this.connections.get(hostId);
-      this.connections.delete(hostId);
-      this.clients.get(hostId)?.close();
-      this.clients.delete(hostId);
-      link?.disconnect();
-      const retained: Record<string, SessionThread> = {};
-      for (const id of Object.keys(this.threads)) {
-        if (!id.startsWith(hostId + '/')) { retained[id] = this.threads[id]; }
-      }
-      this.threads = retained;
-      if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
+    try { await LiveHost.forgetHost(hostId); } catch {
+      this.listError = true;
+      return;
     }
+    this.savedHosts.delete(hostId);
+    const link = this.connections.get(hostId);
+    this.connections.delete(hostId);
+    this.clients.get(hostId)?.close();
+    this.clients.delete(hostId);
+    link?.disconnect();
+    const retained: Record<string, SessionThread> = {};
+    for (const id of Object.keys(this.threads)) {
+      if (!id.startsWith(hostId + '/')) { retained[id] = this.threads[id]; }
+    }
+    this.threads = retained;
+    if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     this.sessions = this.sessions.filter((s) => s.hostId !== hostId);
     this.syncSelection();
