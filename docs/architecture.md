@@ -85,7 +85,7 @@ Attachment upload, artifact-file and link-icon disk caches remain follow-up work
 
 ## Liquid glass material
 
-Floating controls adopt HarmonyOS liquid glass: the backdrop blur material of `backgroundBlurStyle`, never an opaque solid fill. This applies to **floating bars and capsules** (bottom mode capsules, floating action clusters) and **round chrome buttons** (nav bar back / more-actions buttons and similar circular icon buttons), matching the floating shell dock and the top bar, which HdsKit (`HdsTabs` / `HdsNavigation`) already renders with the system immersive material.
+The shell's floating tabs and navigation buttons use the HDS system material with adaptive type and level on API 23. Overview, New Session, Computers and Settings share the same HDS title bar buttons. Their centered titles follow the app's text-size preference. For custom floating controls such as the Overview mode capsule, use the ArkUI backdrop blur rules below.
 
 Rules:
 
