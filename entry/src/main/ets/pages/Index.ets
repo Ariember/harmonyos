@@ -82,6 +82,8 @@ struct Index {
   // Animated launch splash covering the live app beneath until it flies out.
   @State splashActive: boolean = true;
   @State currentTab: number = 0;
+  @State usageRefresh: number = 0;
+  @State usageBusy: boolean = false;
   @State overlayRoute: OverlayRoute = 'none';
   // Session detail reached from the Overview returns there instead of the home shell.
   @State returnToOverview: boolean = false;
@@ -425,7 +427,11 @@ struct Index {
   private MainTabs() {
     WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Column() {
-        this.TopBar();
+        if (this.currentTab === 3) {
+          this.UsageTopBar();
+        } else {
+          this.TopBar();
+        }
         if (this.store.searchActive) {
           this.SearchField();
         }
@@ -485,15 +491,19 @@ struct Index {
             .tabBar(this.DockItem(this.dockTabs()[2]))
 
             TabContent() {
-              UsageTabView({
-                store: this.store,
-                palette: this.palette(),
-                strings: this.strings(),
-                bottomSpace: this.dockSpace(),
-                onDockScroll: (delta: number, atTop: boolean) => {
-                  this.handleDockScroll(delta, atTop);
-                },
-              });
+              if (this.currentTab === 3) {
+                UsageTabView({
+                  store: this.store,
+                  palette: this.palette(),
+                  strings: this.strings(),
+                  bottomSpace: this.dockSpace(),
+                  refreshRequest: this.usageRefresh,
+                  onBusy: (busy: boolean) => { this.usageBusy = busy; },
+                  onDockScroll: (delta: number, atTop: boolean) => {
+                    this.handleDockScroll(delta, atTop);
+                  },
+                });
+              }
             }
             .tabBar(this.DockItem(this.dockTabs()[3]))
           }
@@ -540,6 +550,7 @@ struct Index {
       value: (this.store.selectedHostId === null ? '✓ ' : '') + this.strings().allComputers,
       action: () => {
         this.store.selectedHostId = null;
+        this.store.updateUsageHosts();
       },
     }];
     this.store.hosts.forEach((host: HostSummary) => {
@@ -547,6 +558,7 @@ struct Index {
         value: (this.store.selectedHostId === host.id ? '✓ ' : '') + host.name,
         action: () => {
           this.store.selectedHostId = host.id;
+          this.store.updateUsageHosts();
         },
       });
     });
@@ -564,6 +576,63 @@ struct Index {
     const id = this.store.selectedHostId;
     const host = id === null ? undefined : this.store.hosts.find((h: HostSummary) => h.id === id);
     return host === undefined ? this.strings().allComputers : host.name;
+  }
+
+  private usageRefreshing(): boolean {
+    return this.usageBusy || this.store.usageLimitsBusy || this.store.usage?.syncing === true;
+  }
+
+  private usageGlass(): BackgroundBlurStyleOptions {
+    return { policy: BlurStyleActivePolicy.ALWAYS_ACTIVE, inactiveColor: this.palette().tray,
+      colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT, adaptiveColor: AdaptiveColor.DEFAULT };
+  }
+
+  private accountInitial(): string {
+    const profile = this.account.reading?.account;
+    return (profile?.name || profile?.email || '').trim().slice(0, 1).toUpperCase();
+  }
+
+  @Builder
+  private UsageTopBar() {
+    Row({ space: 9 }) {
+      Button({ type: ButtonType.Circle }) {
+        if (this.accountInitial()) {
+          Text(this.accountInitial()).fontSize(16).fontWeight(600).fontColor(Color.White);
+        } else {
+          KettuIcon({ icon: 'user', iconSize: 18, tint: '#FFFFFF' });
+        }
+      }.width(36).height(36).backgroundColor(this.accountInitial() ? this.palette().fox : '#39424C')
+        .accessibilityText(this.strings().navAccount).onClick(() => this.openSettings());
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 6 }) {
+          KettuIcon({ icon: 'layers', iconSize: 17, tint: this.palette().ink });
+          Text(this.scopeLabel()).fontSize(15).fontWeight(500).fontColor(this.palette().ink)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          KettuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette().ink3 });
+        }
+      }.id('hostScope').height(38).constraintSize({ maxWidth: '49%' }).padding({ left: 11, right: 11 })
+        .backgroundColor(Color.Transparent).backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, this.usageGlass())
+        .border({ width: 0.5, color: this.palette().line }).onClick(() => this.openHostMenu());
+      Blank();
+      Button({ type: ButtonType.Circle }) {
+        if (this.usageRefreshing()) {
+          LoadingProgress().width(18).height(18).color(this.palette().ink3);
+        } else {
+          KettuIcon({ icon: 'refresh', iconSize: 20, tint: this.palette().ink });
+        }
+      }.width(42).height(42).backgroundColor(Color.Transparent)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.usageGlass()).border({ width: 0.5, color: this.palette().line })
+        .accessibilityText(this.strings().language === 'zh-CN' ? '刷新用量' : 'Refresh usage')
+        .enabled(!this.usageRefreshing()).onClick(() => { this.usageRefresh++; });
+      Button({ type: ButtonType.Circle }) {
+        KettuIcon({ icon: 'search', iconSize: 20, tint: this.palette().ink });
+      }.width(42).height(42).backgroundColor(Color.Transparent)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.usageGlass()).border({ width: 0.5, color: this.palette().line })
+        .accessibilityText(this.strings().navSearch).onClick(() => {
+          this.currentTab = 0;
+          this.store.searchActive = true;
+        });
+    }.width('100%').height(52).padding({ left: 16, right: 16 });
   }
 
   // Android PhoneUnifiedTopBar: avatar, computer scope capsule, Overview and Search round buttons.

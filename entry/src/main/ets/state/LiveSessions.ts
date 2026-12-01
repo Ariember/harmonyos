@@ -39,6 +39,7 @@ export interface LiveSessionError {
 }
 
 export interface LiveSessionUpdate {
+  result?: unknown;
   sessions?: SessionSummary[];
   summary?: SessionSummary;
   thread?: SessionThread;
@@ -429,8 +430,8 @@ export class LiveSessions {
     this.hostName = hostName;
   }
 
-  private request(method: string, params: WireObject = {}): LiveSessionRequest {
-    const request: LiveSessionRequest = { type: 'request', id: this.nextId++, method, params };
+  request(method: string, params: Object | null = {}): LiveSessionRequest {
+    const request: LiveSessionRequest = { type: 'request', id: this.nextId++, method, params: (params ?? {}) as WireObject };
     this.pending.set(request.id, { request, listEvents: [], removed: false });
     return request;
   }
@@ -627,6 +628,7 @@ export class LiveSessions {
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
         if (request.method === 'sessions.open' || request.method === 'sessions.snapshot') resyncSessionId = sessionId;
         const update = this.response(pending, raw.result);
+        update.result = raw.result;
         const ack: LiveSessionAck = { requestId: id, method: request.method, sessionId };
         if (request.method === 'sessions.queue') {
           ack.itemId = raw.result === null || raw.result === undefined ? null : text(object(raw.result).itemId) || null;

@@ -33,7 +33,6 @@ import {
   SessionSummary,
   SessionThread,
   ToolTimes,
-  UsagePlanLimit,
 } from '@kettu/kit';
 import { accountSession } from './AccountState';
 import { deviceKey } from './DeviceKey';
@@ -61,6 +60,13 @@ import {
   APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, loadAppearancePrefs, writeAppearancePref,
 } from './AppearancePrefs';
 import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
+import { UsageFeed } from './UsageFeed';
+import { UsageLimitsFeed } from './UsageLimitsFeed';
+import type { UsageLimitsFeedState, UsageLimitsSpendCode } from './UsageLimitsFeed';
+import type { UsageLimitsCards, UsageLimitsHost } from './UsageLimitsModel';
+import { UsageCalendar } from './UsageCalendar';
+import type { UsageHost, UsageRange, UsageScope, UsageState } from './UsageTypes';
+import { i18n } from '@kit.LocalizationKit';
 
 export const NEW_SESSION_DRAFT = 'new-session';
 
@@ -126,7 +132,10 @@ export class AppStore {
   hosts: HostSummary[] = [];
   sessions: SessionSummary[] = [];
   threads: Record<string, SessionThread> = {};
-  planLimits: UsagePlanLimit[] = [];
+  usage: UsageState | null = null;
+  usageLimits: UsageLimitsCards = { cards: [], unreported: [] };
+  usageLimitHosts: UsageLimitsHost[] = [];
+  usageLimitsBusy: boolean = false;
   bots: BotSummary[] = [];
   artifacts: ArtifactSummary[] = [];
 
@@ -152,6 +161,9 @@ export class AppStore {
   private savedHosts: Map<string, PairedHost> = new Map();
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
+  private usageFeed: UsageFeed | null = null;
+  private usageLimitsFeed: UsageLimitsFeed | null = null;
+  private usageHostId: string | undefined;
   private pendingPair: LiveHost | null = null;
   private pendingAccountPair: AccountPairing | null = null;
   private pairingGeneration: number = 0;
@@ -192,6 +204,65 @@ export class AppStore {
   private sessionIssues: Map<string, string> = new Map();
   // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
   deviceCache: DeviceCache | null = null;
+
+  private usageHosts(): UsageHost[] {
+    const selected = this.usageHostId ?? this.selectedHostId;
+    return this.allUsageHosts().filter((host: UsageHost): boolean => selected === null || host.id === selected);
+  }
+
+  private allUsageHosts(): UsageHost[] {
+    return this.hosts.map((host: HostSummary): UsageHost => ({ id: host.id, name: host.name, online: this.hostOnline(host.id) }));
+  }
+
+  openUsage(hostId?: string): void {
+    this.usageHostId = hostId;
+    if (this.usageFeed === null) {
+      this.usageFeed = new UsageFeed(
+        (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
+        (state: UsageState): void => { this.usage = state; this.usageLimitsFeed?.setUsed(state.used); },
+        (): UsageCalendar => new UsageCalendar(i18n.getCalendar(i18n.System.getSystemLocale()).getFirstDayOfWeek() - 1,
+          i18n.getTimeZone().getID()));
+    }
+    this.usageFeed.open(this.usageHosts(), this.allUsageHosts());
+    if (this.usageLimitsFeed === null) {
+      this.usageLimitsFeed = new UsageLimitsFeed(
+        (id: string, method: string, params: Object | null): Promise<Object | null> => this.requestHost(id, method, params),
+        (state: UsageLimitsFeedState): void => {
+          this.usageLimits = state.limits;
+          this.usageLimitHosts = state.hosts;
+          this.usageLimitsBusy = state.busy;
+        });
+    }
+    this.usageLimitsFeed.setUsed(this.usage?.used ?? {});
+    this.usageLimitsFeed.open(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));
+  }
+
+  closeUsage(): void { this.usageFeed?.close(); this.usageLimitsFeed?.close(); }
+  updateUsageHosts(): void {
+    this.usageFeed?.updateHosts(this.usageHosts(), this.allUsageHosts());
+    this.usageLimitsFeed?.updateHosts(this.allUsageHosts(), this.usageHosts().map((host: UsageHost): string => host.id));
+  }
+  readUsageTodayForFilters(): void { this.usageFeed?.readTodayForFilters(); }
+  setUsageRange(range: UsageRange): void { this.usageFeed?.setRange(range); }
+  setUsageScope(scope: UsageScope): void { this.usageFeed?.setScope(scope); }
+  async refreshUsage(): Promise<void> { await this.usageFeed?.refresh(); }
+
+  async refreshUsageLimits(): Promise<void> { await this.usageLimitsFeed?.refresh(); }
+  async refreshUsageLimit(hostId: string, agentId: string): Promise<void> {
+    if (this.usageLimitsFeed === null) throw new Error('Usage is closed');
+    await this.usageLimitsFeed.refreshAgent(hostId, agentId);
+  }
+  async spendUsageReset(hostId: string, agentId: string, creditId: string, requestId: string): Promise<UsageLimitsSpendCode> {
+    if (this.usageLimitsFeed === null) throw new Error('Usage is closed');
+    return this.usageLimitsFeed.spendReset(hostId, agentId, creditId, requestId);
+  }
+
+  async requestHost(hostId: string, method: string, params: Object | null = null): Promise<Object | null> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
+    const update = await client.call(client.wire.request(method, params));
+    return update.result as Object | null;
+  }
 
   get hasWorkspace(): boolean {
     return this.hosts.length > 0;
@@ -799,6 +870,7 @@ export class AppStore {
   setForeground(foreground: boolean): void {
     const returning = foreground && !this.foreground;
     this.foreground = foreground;
+    if (foreground) this.usageFeed?.tick();
     if (foreground) {
       void this.refreshDevices();
     } else {
@@ -836,6 +908,7 @@ export class AppStore {
 
   closeConnections(): void {
     this.hostGeneration++;
+    this.closeUsage();
     this.closePairingSheet();
     this.closeSession();
     this.deviceCache?.flush();
@@ -1262,6 +1335,7 @@ export class AppStore {
       this.hosts = this.hosts.concat([next]);
     }
     this.syncSelection();
+    this.updateUsageHosts();
   }
 
   private newLink(id: string): LiveHost {
@@ -1270,6 +1344,8 @@ export class AppStore {
       onReceive: (raw: string): void => {
         if (this.connections.get(id) !== link) return;
         const value = JSON.parse(raw) as Record<string, Object>;
+        if (this.usageFeed?.receive(id, value)) return;
+        this.usageLimitsFeed?.receive(id, value);
         if (value['type'] === 'relay.own') {
           const relayHostId = this.savedHosts.get(id)?.relay?.id;
           if (relayHostId !== undefined) void relayRegions.adoptHostOwn(relayHostId, value);
@@ -1292,7 +1368,7 @@ export class AppStore {
           this.readySession = null;
           void this.loadSession(active, true);
         } else {
-          this.clients.get(id)?.receive(raw);
+          this.clients.get(id)?.receive(value);
         }
       },
       onDisconnect: (): void => {
@@ -1307,6 +1383,7 @@ export class AppStore {
       },
       onState: (signal: HostSignal, reason?: string): void => {
         if (this.connections.get(id) !== link || signal === 'connected') return;
+        if (this.usageFeed !== null) this.clients.get(id)?.cancelCalls('usage.');
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
@@ -1497,6 +1574,8 @@ export class AppStore {
       return;
     }
     this.deviceCache?.remove(hostId);
+    this.usageFeed?.forget(hostId);
+    this.usageLimitsFeed?.forget(hostId);
     this.listRequests.delete(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
