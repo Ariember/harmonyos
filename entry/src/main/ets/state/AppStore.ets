@@ -899,7 +899,7 @@ export class AppStore {
     this.threadError = null;
     this.sessionIssue = '';
     this.activeThread = { sessionId: '', entries: [], queuedMessages: [] };
-    this.conversation = [];
+    this.conversation = this.conversationBuilder.build([]);
     this.toolTimes.update('', [], Date.now());
     this.syncSelection();
     this.activeDraft.text = '';

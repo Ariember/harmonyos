@@ -47,6 +47,29 @@ test('changed tools and approval results get new render keys while untouched inp
   assert.notEqual(streamed[1].revision, answered[1].revision);
 });
 
+test('loading another page reuses untouched reply rows and snapshots publish the new entries', () => {
+  const rows = new ConversationRows();
+  const entry = { id: 'reply', kind: 'assistant', text: 'paragraph '.repeat(220) + '\n\nEnd' };
+  const original = rows.build([entry]);
+  const paged = rows.build([{ id: 'older', kind: 'user', text: 'Earlier' }, entry]);
+  assert.equal(paged[1], original[0]);
+  assert.equal(paged[2], original[1]);
+  const replacement = { ...entry, images: ['new-image'] };
+  const snapshot = rows.build([replacement]);
+  assert.equal(snapshot[0].entries[0], replacement);
+  assert.equal(snapshot[0].markdown, original[0].markdown);
+  assert.notEqual(snapshot[0].revision, original[0].revision);
+});
+
+test('reply chunks preserve whitespace, math blocks and trailing newlines at the split boundary', () => {
+  const math = '$$\n' + 'x'.repeat(1024) + '\n\n$$';
+  const paragraph = 'y'.repeat(1024);
+  assert.deepEqual(splitReply('\n\n' + math + '\n \t\n\n' + paragraph + '\n\nend\n'),
+    [math, paragraph, 'end\n']);
+  const short = 'a'.repeat(1023);
+  assert.deepEqual(splitReply(short + '\n\n' + paragraph + '\n\n'), [short + '\n\n' + paragraph]);
+});
+
 test('work rows group only adjacent tools and thoughts and preserve permission cards', () => {
   const rows = new ConversationRows();
   const entries = [
