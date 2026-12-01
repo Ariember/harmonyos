@@ -16,6 +16,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { SERIF_FONT_FAMILY } from '../theme/Typography';
 import { LengthMetrics } from '@kit.ArkUI';
+import { HostFolderBrowser } from '../components/HostFolderBrowser';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { ComposerMenuLayer, NewSessionComposer } from '../components/NewSessionComposer';
 import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
@@ -31,6 +32,7 @@ export struct NewSessionPage {
   @Prop topInset: number = 0;
   onBack: () => void = () => {};
   onCreated: (id: string) => void = () => {};
+  @State browsingFolders: boolean = false;
   @State prompt: string = '';
   @State hostId: string = '';
   @State agents: LiveAgent[] = [];
@@ -122,6 +124,7 @@ export struct NewSessionPage {
   private async chooseHost(id: string): Promise<void> {
     this.generation++;
     const generation = this.generation;
+    this.browsingFolders = false;
     const previousHost = this.hostId;
     this.hostId = id;
     this.hostOnline = this.host() !== undefined;
@@ -257,6 +260,25 @@ export struct NewSessionPage {
     return this.strings.nsGreetLate;
   }
 
+  @Builder
+  private FolderSheet() {
+    if (this.host() !== undefined) {
+      HostFolderBrowser({
+        hostId: this.hostId, hostName: this.host()?.name ?? '', windows: this.host()?.platform === 'win32',
+        store: this.store, palette: this.palette, strings: this.strings, textStep: this.store.textSizeIndex,
+        onClose: (): void => { this.browsingFolders = false; },
+        onAdded: (hostId: string, project: LiveProject): void => {
+          if (!this.visible || !this.browsingFolders || hostId !== this.hostId) return;
+          this.browsingFolders = false;
+          if (!this.projects.some((item: LiveProject): boolean => item.path === project.path)) {
+            this.projects = [...this.projects, project];
+          }
+          void this.chooseProject(project.path);
+        },
+      });
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
@@ -371,6 +393,11 @@ export struct NewSessionPage {
         onChooseHost: (hostId: string): void => {
           void this.chooseHost(hostId);
         },
+        canBrowse: !this.loading && !this.starting && this.host() !== undefined,
+        onBrowseFolder: (): void => {
+          this.getUIContext().getFocusController().clearFocus();
+          this.browsingFolders = true;
+        },
         onChooseProject: (path: string | null): void => {
           void this.chooseProject(path);
         },
@@ -382,6 +409,8 @@ export struct NewSessionPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette.app);
+    .backgroundColor(this.palette.app)
+    .bindSheet($$this.browsingFolders, this.FolderSheet, { height: SheetSize.LARGE, dragBar: false,
+      showClose: false, backgroundColor: this.palette.app });
   }
 }

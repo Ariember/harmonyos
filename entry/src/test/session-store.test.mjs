@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../kettu_kit/src/main/ets/index.ts';
 import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft.ts';
+import { folderQuery, parentFolder } from '../main/ets/state/HostFolderPath.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
@@ -64,6 +65,51 @@ function setup(t, status = 'ready', entries = [], saved = new Map()) {
   });
   return fixture;
 }
+
+test('browse and add use the selected computer and its returned project path', async t => {
+  const f = setup(t);
+  const projectPath = 'E:\\通信系统实验';
+  connectSearchHost(t, f, 'second', request => {
+    switch (request.method) {
+      case 'paths.drives': return { type: 'response', result: ['C:\\', 'E:\\'] };
+      case 'paths.complete':
+        assert.equal(request.params.path, 'E:\\');
+        return { type: 'response', result: { folder: 'E:\\', exact: { kind: 'folder' },
+          entries: [{ name: '通信系统实验', kind: 'folder' }, { name: '.git', kind: 'folder' },
+            { name: 'file', kind: 'file' }] } };
+      case 'projects.add':
+        assert.equal(request.params.path, projectPath);
+        return { type: 'response', result: { path: projectPath, name: '实验' } };
+      default: throw Error(request.method);
+    }
+  });
+  const drives = await f.store.listDrives('second');
+  const listing = await f.store.listFolder('second', folderQuery(drives[1], true));
+  assert.deepEqual(listing, { folder: 'E:\\', readable: true, children: ['通信系统实验'] });
+  assert.deepEqual(await f.store.addProject('second', listing.folder + listing.children[0]),
+    { path: projectPath, name: '实验' });
+  await assert.rejects(f.store.addProject('offline', projectPath), /offline/);
+});
+
+test('remote folder navigation preserves POSIX, drive and share roots', () => {
+  assert.equal(folderQuery('~', true), '~\\');
+  assert.equal(folderQuery('~', false), '~/');
+  assert.equal(parentFolder('E:\\code', true), 'E:\\');
+  assert.equal(parentFolder('E:\\', true), '');
+  assert.equal(parentFolder('\\\\server\\share\\lab', true), '\\\\server\\share');
+  assert.equal(parentFolder('\\\\server\\share', true), undefined);
+  assert.equal(parentFolder('/a\\b', false), '/');
+  assert.equal(parentFolder('/', false), undefined);
+});
+
+test('empty directories can be opened and missing directories cannot', async t => {
+  const f = setup(t);
+  f.respond = req => ({ folder: req.params.path, entries: [], exact: req.params.path === '/empty/' ? { kind: 'folder' } : null });
+  assert.equal((await f.store.listFolder('host', '/empty/')).readable, true);
+  assert.equal((await f.store.listFolder('host', '/gone/')).readable, false);
+  f.respond = () => ({});
+  await assert.rejects(f.store.addProject('host', '/gone'), /Missing project/);
+});
 
 function connectSearchHost(t, fixture, hostId, reply) {
   const client = new HostSessions(hostId, 'Desktop', async raw => {
