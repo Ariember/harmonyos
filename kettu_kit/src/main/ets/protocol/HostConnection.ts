@@ -10,6 +10,7 @@ import {
 } from './ProtocolTypes';
 import type { AckMessage, DeviceDescriptor, DirectAddress, HostRelay, PaceMessage, ResumeRequest } from './ProtocolTypes';
 import { parseHostRelay, RELAY_URL, trustedRelay } from './Relay';
+import { pinnedTarget } from './RelayPin';
 import type { FrameTransport, TransportDialer } from '../transport/Transport';
 
 export interface PairedHost {
@@ -21,6 +22,10 @@ export interface PairedHost {
   route: 'direct' | 'relay';
   addresses: DirectAddress[];
   relay?: HostRelay;
+  /** The account id the host's welcome named, when it is signed in to one. */
+  account?: string;
+  /** The relay origin the last connection went through, when it did. */
+  lastRelay?: string;
 }
 
 export interface LiveHostOptions {
@@ -28,7 +33,16 @@ export interface LiveHostOptions {
   osVersion: string;
   device: DeviceDescriptor;
   account?: string;
-  getRelayToken?: () => Promise<string | null>;
+  /** A relay token for the account's relays; `refused` forces a fresh one after a 4403. */
+  getRelayToken?: (refused?: string) => Promise<string | null>;
+  /** The relay endpoints to dial for a host in the order to try them, replacing the
+   * welcome's url order; absent keeps the previous behavior. Pinned relays take none. */
+  resolveRelayEndpoints?: (relay: HostRelay) => string[];
+  /** A relay region reports it drains: the session should move off it. */
+  onRelayDrain?: (origin: string) => void;
+  /** Extra channel features this client implements, appended to the hello's feature list
+   * (e.g. `relay-regions`). Declare only features whose messages are both parsed and used. */
+  features?: string[];
 }
 
 export interface LiveHostCallbacks {
@@ -53,11 +67,15 @@ export class HostUploadError extends Error {}
 interface DialRoute {
   kind: 'direct' | 'relay';
   delay: number;
+  /** The relay origin the route dials, for `lastRelay` of the host it reaches. */
+  origin?: string;
   dial(): Promise<FrameTransport>;
 }
 
 interface AuthenticatedRoute {
   kind: 'direct' | 'relay';
+  /** The relay origin of a relay route, undefined for a direct one. */
+  origin?: string;
   reader: FrameReader;
   handshake: NoiseHandshake;
 }
@@ -169,12 +187,19 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
     }
   }
   const relay = parseHostRelay(message.relay) ?? endpoint.relay;
-  return {
+  const out: PairedHost = {
     id: endpoint.id, hostKey: endpoint.hostKey,
     name: host.name, platform: host.platform, version: host.version,
     addresses: addresses.length > 0 ? addresses : endpoint.addresses,
     relay, route: endpoint.route,
   };
+  if (typeof message.account === 'string' && message.account.length > 0) {
+    out.account = message.account;
+  }
+  if (endpoint.lastRelay !== undefined) {
+    out.lastRelay = endpoint.lastRelay;
+  }
+  return out;
 }
 
 /** One authenticated connection. Create another instance to reconnect. */
@@ -385,19 +410,44 @@ export class HostConnection {
       }
       const relay = endpoint.relay;
       if (relay !== undefined) {
-        const urls = relay.pin === undefined ? relay.urls.slice() : [];
-        if (relay.own !== undefined && relay.own.pin === undefined && !urls.includes(relay.own.url)) {
-          urls.unshift(relay.own.url);
+        let urls: string[] = [];
+        if (relay.pin === undefined && this.options.resolveRelayEndpoints !== undefined) {
+          // The resolver's list is trusted by the trust-domain rule; a host's own relay is
+          // outside that domain by design and stays dialable, as before the resolver existed.
+          urls = this.options.resolveRelayEndpoints(relay).filter((url: string) =>
+            trustedRelay(url, RELAY_URL) || pinnedTarget(url) !== null || url === relay.own?.url);
+        } else if (relay.pin === undefined) {
+          urls = relay.urls.slice();
+          if (relay.own !== undefined && relay.own.pin === undefined && !urls.includes(relay.own.url)) {
+            urls.unshift(relay.own.url);
+          }
         }
         for (let index = 0; index < urls.length; index++) {
           const url = urls[index];
           routes.push({
-            kind: 'relay', delay: index * 2000,
+            kind: 'relay', delay: index * 2000, origin: url,
             dial: async (): Promise<FrameTransport> => {
-              const token = trustedRelay(url, RELAY_URL) && this.options.getRelayToken !== undefined
-                ? await this.options.getRelayToken() : null;
+              const getToken = this.options.getRelayToken;
+              // Pinned bare-IP nodes take the relay token only, like the trusted domains; the
+              // pin, not a CA, is what proves the node, and the token is scoped to relays.
+              const takes = (trustedRelay(url, RELAY_URL) || pinnedTarget(url) !== null) && getToken !== undefined;
+              let token = takes ? await (getToken as (refused?: string) => Promise<string | null>)() : null;
               if (this.ended !== null) throw this.ended;
-              return this.dialer.dialRelay(url, relay.id, token);
+              try {
+                return await this.dialer.dialRelay(url, relay.id, token,
+                  (origin: string): void => this.options.onRelayDrain?.(origin));
+              } catch (error) {
+                // A relay that refused the token as forbidden gets one retry with a fresh one.
+                if (!(error instanceof HostClosedError) || error.reason !== 'forbidden' ||
+                  token === null || getToken === undefined) {
+                  throw error;
+                }
+                const fresh = await getToken(token);
+                if (fresh === null || fresh === token) throw error;
+                if (this.ended !== null) throw this.ended;
+                return this.dialer.dialRelay(url, relay.id, fresh,
+                  (origin: string): void => this.options.onRelayDrain?.(origin));
+              }
             },
           });
         }
@@ -413,6 +463,9 @@ export class HostConnection {
         id: endpoint.id, hostKey: endpoint.hostKey, name: endpoint.name, platform: endpoint.platform,
         version: endpoint.version, route: selected.kind, addresses: endpoint.addresses, relay: endpoint.relay,
       };
+      if (selected.kind === 'relay' && selected.origin !== undefined) {
+        reached.lastRelay = selected.origin;
+      }
       const channel = new EncryptedChannel(await handshake.split(), {
         write: (frame: Uint8Array): Promise<void> => {
           if (this.ended !== null) return Promise.reject(this.ended);
@@ -425,6 +478,9 @@ export class HostConnection {
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
         this.pairing ? this.options.device : undefined, this.options.account);
       hello.resume = this.resume;
+      if (this.options.features !== undefined) {
+        hello.features = (hello.features ?? []).concat(this.options.features);
+      }
       await channel.send({ kind: 'json', value: hello });
       if (this.pairing) {
         const code = await linkPairingCode(handshake.handshakeHash);
@@ -509,7 +565,7 @@ export class HostConnection {
       });
       await transport.send(await handshake.writeMessage());
       await handshake.readMessage(await reader.receive(10000));
-      return { kind: route.kind, reader, handshake };
+      return { kind: route.kind, origin: route.origin, reader, handshake };
     } catch (error) {
       this.candidates.delete(reader);
       const failure = error instanceof Error ? error : new Error('Host handshake failed');

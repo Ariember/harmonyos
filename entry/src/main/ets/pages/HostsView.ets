@@ -1,10 +1,12 @@
-// Paired computers (hosts) management page showing direct LAN / encrypted relay transport & load.
+// Paired computers (hosts) management page showing direct LAN / encrypted relay transport & load,
+// with the account's computers on top when signed in.
 
 import type { HostSummary } from '@kettu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { AccountComputersSection } from '../components/AccountComputersSection';
 
 @Component
 export struct HostsView {
@@ -12,6 +14,10 @@ export struct HostsView {
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
   onBack: () => void = () => {};
+
+  aboutToAppear(): void {
+    void this.store.refreshDevices();
+  }
 
   private connectionLabel(host: HostSummary): string {
     if (host.connection === 'direct') {
@@ -63,6 +69,11 @@ export struct HostsView {
       }
       Scroll() {
         Column({ space: 12 }) {
+          AccountComputersSection({
+            store: this.store,
+            palette: this.palette,
+            strings: this.strings,
+          });
           ForEach(this.store.hosts, (host: HostSummary) => {
             Column({ space: 10 }) {
               Row({ space: 10 }) {

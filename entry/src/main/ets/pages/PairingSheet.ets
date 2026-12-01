@@ -1,4 +1,5 @@
-// Pairing modal sheet supporting QR scan (@kit.ScanKit), pairing link paste, and 6-digit verification code.
+// Pairing modal sheet supporting QR scan (@kit.ScanKit), pairing link paste, account
+// quick-connect, and the 6-digit verification code both flows share.
 
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
@@ -22,10 +23,41 @@ export struct PairingSheet {
     }
   }
 
+  /** The localized reason of an account pairing failure, or the link pairing error. */
+  private failureText(): string {
+    if (this.store.pairing.kind !== 'account') {
+      return this.store.pairing.errorMessage === 'invalid_link' ? this.strings.pairInvalidLink : this.strings.pairFailed;
+    }
+    switch (this.store.pairing.failure) {
+      case 'signed_out':
+        return this.strings.pfSignedOut;
+      case 'wrong_account':
+        return this.strings.pfWrongAccount;
+      case 'host_offline':
+        return this.strings.pfHostOffline;
+      case 'unreachable':
+        return this.strings.pfUnreachable;
+      case 'rejected':
+        return this.strings.pfRejected;
+      case 'busy':
+        return this.strings.pfBusy;
+      case 'cooling_down':
+        return this.strings.pfCoolingDown;
+      case 'update_client':
+        return this.strings.pfUpdateClient;
+      case 'update_host':
+        return this.strings.pfUpdateHost;
+      case 'other_account':
+        return this.strings.pfOtherAccount;
+      default:
+        return this.strings.pfUnknown;
+    }
+  }
+
   build() {
     Column({ space: 18 }) {
       Row() {
-        Text(this.strings.pairTitle)
+        Text(this.store.pairing.kind === 'account' ? this.strings.acctConnect : this.strings.pairTitle)
           .fontSize(scaledFont(20, this.store.textSizeIndex))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
@@ -63,7 +95,7 @@ export struct PairingSheet {
             .backgroundColor(this.palette.controlTint)
             .borderRadius(16);
 
-          Text(this.strings.pairCodeHint)
+          Text(this.store.pairing.kind === 'account' ? this.strings.pairDiscoveryHint : this.strings.pairCodeHint)
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
             .textAlign(TextAlign.Center);
@@ -75,6 +107,13 @@ export struct PairingSheet {
         .width('100%')
         .alignItems(HorizontalAlign.Center)
         .padding({ top: 12, bottom: 12 });
+      } else if (this.store.pairing.kind === 'account') {
+        // The account flow's only remaining states are errors, since connect starts it.
+        Text(this.failureText())
+          .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+          .fontColor(this.palette.danger)
+          .width('100%')
+          .textAlign(TextAlign.Center);
       } else {
         if (canScanQr()) {
           Button(this.strings.pairScanQr)

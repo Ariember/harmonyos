@@ -1,9 +1,11 @@
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
-import { currentCryptoPrimitives, encodeBase64Url, utf8Encode } from '@kettu/kit';
-import { ACCOUNT_ORIGIN, AccountClient, AccountError, AccountResponse, AccountService, AccountTransport } from './AccountService';
-import { AccountCrypto, AccountSession, AccountViewState } from './AccountSession';
+import {
+  ACCOUNT_ORIGIN, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
+  AccountTransport, AccountViewState, ClientInfo, currentCryptoPrimitives,
+  encodeBase64Url, utf8Encode,
+} from '@kettu/kit';
 import { SecureAccountVault } from './AccountVault';
 
 export const ACCOUNT_STATE_KEY: string = 'kettu_account_state';
@@ -12,7 +14,8 @@ class HarmonyAccountTransport implements AccountTransport {
   async request(path: string, method: string, headers: Record<string, string>, body: string): Promise<AccountResponse> {
     const request = http.createHttp();
     const options: http.HttpRequestOptions = {
-      method: method === 'POST' ? http.RequestMethod.POST : http.RequestMethod.GET,
+      method: method === 'POST' ? http.RequestMethod.POST :
+        method === 'DELETE' ? http.RequestMethod.DELETE : http.RequestMethod.GET,
       header: headers,
       expectDataType: http.HttpDataType.STRING,
       usingCache: false,
@@ -59,7 +62,7 @@ export function initializeAccount(filesDir: string): void {
 
 export async function signInAccount(context: common.Context | undefined, language: string, name?: string | null): Promise<void> {
   accountSession.setLanguage(language);
-  const client: AccountClient = {
+  const client: ClientInfo = {
     kind: 'harmonyos', name: name || deviceInfo.marketName || deviceInfo.productModel,
     os: `HarmonyOS ${deviceInfo.osFullName}`, arch: deviceInfo.abiList, version: '0.0.1',
   };

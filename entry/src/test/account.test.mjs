@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI } from '../main/ets/state/AccountService.ts';
-import { AccountSession, accountCallback } from '../main/ets/state/AccountSession.ts';
+import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI } from '../../../kettu_kit/src/main/ets/protocol/AccountClient.ts';
+import { AccountSession, accountCallback } from '../../../kettu_kit/src/main/ets/protocol/AccountClient.ts';
 
 const client = { kind: 'harmonyos', name: 'Harmony phone', os: 'HarmonyOS 6.1', arch: 'arm64', version: '0.0.1' };
 const reading = {
@@ -308,8 +308,10 @@ test('network failure keeps the restored profile, sign-out persistence failure r
   f.session = f.newSession();
   f.respond = async () => { throw new Error('network body containing secret'); };
   await f.session.check();
+  // A network failure of a background check keeps the cached reading without an error banner,
+  // as Kettu for iOS does; the next foreground check retries.
   assert.equal(f.session.state.status, 'signedIn');
-  assert.equal(f.session.state.error, 'network');
+  assert.equal(f.session.state.error, '');
   f.vault.fail = true;
   assert.equal(await f.session.signOut(), false);
   assert.equal(f.session.state.status, 'signedIn');
@@ -354,7 +356,8 @@ test('ability callback, both UI entry points and manifest use the shared account
   const schemes = manifest.module.abilities[0].skills.flatMap((skill) => skill.uris ?? []).map((uri) => uri.scheme);
   assert.ok(schemes.includes(ACCOUNT_REDIRECT_URI.split(':')[0]));
   const ability = source('ets/entryability/EntryAbility.ets');
-  assert.equal((ability.match(/completeSignIn\(want.uri/g) ?? []).length, 2);
+  assert.equal((ability.match(/completeSignInFrom\(want\)/g) ?? []).length, 2);
+  assert.equal((ability.match(/completeSignIn\(uri\)/g) ?? []).length, 1);
   for (const page of ['WelcomeView', 'SettingsPage']) {
     const text = source(`ets/pages/${page}.ets`);
     assert.match(text, /@StorageLink\(ACCOUNT_STATE_KEY\)/);

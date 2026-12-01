@@ -5,6 +5,14 @@ import {
   HarmonyTransportDialer, LiveHostCallbacks, LiveHostOptions, PairedHost, parsePairingLink,
   registerHarmonyCrypto, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@kettu/kit';
+import { relayRegions } from './RelayRegionStore';
+
+/** A dialer that pins certificate-pinned relay nodes against the verified region list. */
+function regionPinningDialer(): HarmonyTransportDialer {
+  const dialer = new HarmonyTransportDialer();
+  dialer.pinOf = (origin: string): string | null => relayRegions.pinOf(origin);
+  return dialer;
+}
 
 export { LiveHostCallbacks, LiveHostOptions, PairedHost } from '@kettu/kit';
 
@@ -70,6 +78,18 @@ export class LiveHost {
     }
   }
 
+  /** Persists a paired host and the private key its connections use, the same
+   * store write `pair` does; account discovery pairing saves its host through it. */
+  static async savePairedHost(host: PairedHost, privateKey: Uint8Array): Promise<void> {
+    const attributes = assetQuery(host.id);
+    attributes.set(asset.Tag.SECRET, privateKey);
+    attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+    attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+    attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    await asset.add(attributes);
+  }
+
   async pair(link: string): Promise<PairedHost> {
     const payload = parsePairingLink(link);
     if (payload === null) throw new Error('Invalid pairing link');
@@ -79,13 +99,7 @@ export class LiveHost {
       const connection = this.createConnection(generation);
       const host = await connection.pair(payload, key);
       this.checkActive(generation);
-      const attributes = assetQuery(host.id);
-      attributes.set(asset.Tag.SECRET, key.privateKey);
-      attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
-      attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
-      attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
-      attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
-      await asset.add(attributes);
+      await LiveHost.savePairedHost(host, key.privateKey);
       this.checkActive(generation);
       return host;
     } catch (error) {
@@ -105,7 +119,7 @@ export class LiveHost {
       const key: X25519KeyPair = await currentCryptoPrimitives().importX25519KeyPair(privateKey);
       this.checkActive(generation);
       let known = JSON.stringify(host);
-      const link = new HostLink(new HarmonyTransportDialer(), this.options, {
+      const link = new HostLink(regionPinningDialer(), this.options, {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
@@ -140,6 +154,11 @@ export class LiveHost {
   async send(rawJson: string, upload?: Uint8Array): Promise<void> {
     if (this.link === null) throw new Error('offline');
     await this.link.send(rawJson, upload);
+  }
+
+  async sendControl(rawJson: string): Promise<void> {
+    if (this.link === null) throw new Error('offline');
+    await this.link.sendControl(rawJson);
   }
 
   setForeground(foreground: boolean): void {
@@ -188,7 +207,7 @@ export class LiveHost {
         }
       },
     };
-    const connection = new HostConnection(new HarmonyTransportDialer(), this.options, callbacks,
+    const connection = new HostConnection(regionPinningDialer(), this.options, callbacks,
       new HarmonyChannelCompression());
     this.connection = connection;
     return connection;

@@ -16,6 +16,8 @@ export interface HostSummary {
   restoredAt?: number;
   latencyMs: number | null;
   relayRegion?: string;
+  /** The relay origin the current connection goes through, for the connection settings screen. */
+  relayOrigin?: string;
   addresses: string[];
   activeSessions: number;
   needsYouCount: number;

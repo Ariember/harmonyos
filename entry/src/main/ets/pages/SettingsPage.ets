@@ -9,9 +9,11 @@ import type { HostSummary } from '@kettu/kit';
 import { parseMarkdown } from '@kettu/kit';
 import type { AppStore, LanguagePreference, ThemePreference } from '../state/AppStore';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
-import { AccountViewState, initialAccountState } from '../state/AccountSession';
+import { AccountViewState, initialAccountState } from '@kettu/kit';
 import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
+import { relayRegions, RELAY_REGION_STATE_KEY, RelayRegionSnapshot, emptyRelaySnapshot } from '../state/RelayRegionStore';
+import { ConnectionSettings } from './ConnectionSettings';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
@@ -21,7 +23,7 @@ import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 
-export type YouSubPage = 'none' | 'appearance' | 'language' | 'about' | 'storage' | 'help';
+export type YouSubPage = 'none' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection';
 
 const KETTU_GITHUB_URL: string = 'https://github.com/KettuAI/Kettu';
 const KETTU_GITHUB_ISSUES_URL: string = 'https://github.com/KettuAI/Kettu/issues';
@@ -63,6 +65,7 @@ const STORAGE_COLORS: StorageColors = {
 export struct SettingsPage {
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
+  @StorageLink(RELAY_REGION_STATE_KEY) relaySnapshot: RelayRegionSnapshot = emptyRelaySnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
@@ -80,6 +83,8 @@ export struct SettingsPage {
   // The text size slider thumb while it is dragged or waiting to be applied on release (iOS does
   // the same: the whole interface redraws at a new size, so it waits for the drag to end).
   @State sliderPos: number = 2;
+  // Pull-to-refresh state of the Connection sub page's speed test.
+  @State refreshingConnection: boolean = false;
   // Measured vp width of a color mode preview, for the System one's diagonal clip path.
   @State previewWidth: number = 0;
 
@@ -108,6 +113,9 @@ export struct SettingsPage {
     }
     if (this.subPage === 'help') {
       return this.strings.helpTitle;
+    }
+    if (this.subPage === 'connection') {
+      return this.strings.youConnection;
     }
     return this.strings.youTitle;
   }
@@ -185,7 +193,7 @@ export struct SettingsPage {
     lines.push(`OS: ${deviceInfo.osFullName} (API ${deviceInfo.sdkApiVersion})`);
     lines.push(`ABI: ${this.abi()}`);
     lines.push(`Language: ${this.store.languagePreference} | Appearance: ${this.appearanceKey()}`);
-    lines.push(`Local mode: ${this.account.status !== 'signedIn'} | Relay enabled: true`);
+    lines.push(`Local mode: ${this.account.status !== 'signedIn'} | Relay enabled: ${this.relaySnapshot.relayOn}`);
     lines.push(`Signed in: ${this.account.status === 'signedIn'}`);
     lines.push(`Paired computers: ${this.store.hosts.length}`);
     return lines.join('\n');
@@ -216,30 +224,55 @@ export struct SettingsPage {
     Stack() {
       Column() {
         this.TopBar();
-        Scroll() {
-          Column({ space: 20 }) {
-            if (this.subPage === 'appearance') {
-              this.AppearanceContent();
-            } else if (this.subPage === 'language') {
-              this.LanguageContent();
-            } else if (this.subPage === 'about') {
-              this.AboutContent();
-            } else if (this.subPage === 'storage') {
-              this.StorageContent();
-            } else if (this.subPage === 'help') {
-              this.HelpContent();
-            } else {
-              this.YouContent();
+        if (this.subPage === 'connection') {
+          // The connection page pulls to refresh, which runs a full speed test.
+          Refresh({ refreshing: $$this.refreshingConnection }) {
+            Scroll() {
+              Column({ space: 20 }) {
+                this.ConnectionContent();
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 14, bottom: 36 });
             }
+            .layoutWeight(1)
+            .width('100%')
+            .align(Alignment.Top)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring);
           }
+          .layoutWeight(1)
           .width('100%')
-          .padding({ left: 16, right: 16, top: 14, bottom: 36 });
+          .onRefreshing(() => {
+            void relayRegions.measureAll().finally((): void => {
+              this.refreshingConnection = false;
+            });
+          });
+        } else {
+          Scroll() {
+            Column({ space: 20 }) {
+              if (this.subPage === 'appearance') {
+                this.AppearanceContent();
+              } else if (this.subPage === 'language') {
+                this.LanguageContent();
+              } else if (this.subPage === 'about') {
+                this.AboutContent();
+              } else if (this.subPage === 'storage') {
+                this.StorageContent();
+              } else if (this.subPage === 'help') {
+                this.HelpContent();
+              } else {
+                this.YouContent();
+              }
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 36 });
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .align(Alignment.Top)
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring);
         }
-        .layoutWeight(1)
-        .width('100%')
-        .align(Alignment.Top)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring);
       }
       .width('100%')
       .height('100%');
@@ -324,8 +357,8 @@ export struct SettingsPage {
       this.GroupHeader(this.strings.youConnection);
       Column() {
           this.ItemRow('relay', this.strings.youRelay,
-            this.account.status === 'signedIn' ? (this.isZh() ? '已登录' : 'Signed in') : this.strings.youNeedsAccount, () => {
-            this.comingSoon();
+            ConnectionSettings.summaryOf(this.account, this.relaySnapshot, this.store.hosts, this.strings), () => {
+            this.subPage = 'connection';
           });
       }
       .groupCard();
@@ -642,6 +675,20 @@ export struct SettingsPage {
     }
     .width('100%')
     .padding({ left: 14, right: 10, top: 11, bottom: 11 });
+  }
+
+  // ============================================================================
+  // Connection sub page (Kettu for iOS ConnectionView): the component carries
+  // the relay toggle, node list, per-computer reach and privacy pair.
+  // ============================================================================
+
+  @Builder
+  private ConnectionContent() {
+    ConnectionSettings({
+      store: this.store,
+      palette: this.palette,
+      strings: this.strings,
+    });
   }
 
   // ============================================================================

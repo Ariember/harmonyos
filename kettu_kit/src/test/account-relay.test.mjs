@@ -1,0 +1,934 @@
+// Verification of the account device list, signed relay regions, region ranking and
+// speed measurement, and the account discovery pairing state machine.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+
+import {
+  ACCOUNT_CLIENT_ID,
+  accountClosingFailure,
+  AccountError,
+  AccountPairing,
+  AccountPairingUnreached,
+  AccountService,
+  AccountSession,
+  buildPreferMessage,
+  collectAccountHosts,
+  currentCryptoPrimitives,
+  decodeBase64Url,
+  dialAccountHost,
+  DISCOVER_PROLOGUE,
+  encodeBase64Url,
+  EncryptedChannel,
+  fastestRegions,
+  HostClosedError,
+  isRelayDrainMessage,
+  localizedRegionName,
+  measureRoundTrips,
+  mergeAccountComputers,
+  NoiseHandshake,
+  pairCode,
+  parseListedClient,
+  parseRegionCache,
+  parseRelayOwnMessage,
+  parseRelayPreference,
+  parseRelayRegionsMessage,
+  parseSignedRegionList,
+  rankedEndpoints,
+  rankRegions,
+  RELAY_REGIONS_FEATURE,
+  relayPreferenceRaw,
+  serializeRegionCache,
+  verifySignedRegionList,
+} from '../main/ets/index.ts';
+
+const vectors = JSON.parse(readFileSync(new URL('./vectors/relay-vectors.json', import.meta.url), 'utf8'));
+const MAIN = vectors.regions.main;
+const TEST_KEYS = { [vectors.regions.key.id]: vectors.regions.key.publicKey };
+
+// --- Signed region lists ---
+
+test('the shared signed region list verifies, parses and keeps pin and probe rules', async () => {
+  const signed = parseSignedRegionList(vectors.regions.signed);
+  assert.ok(signed !== null);
+  const list = await verifySignedRegionList(signed, MAIN, TEST_KEYS);
+  assert.ok(list !== null);
+  assert.equal(list.serial, vectors.regions.list.serial);
+  assert.deepEqual(
+    list.regions.map((region) => [region.id, region.origin, region.pin ?? null, region.state]),
+    vectors.regions.list.regions.map((region) => [region.id, region.url, region.pin, region.state]));
+  // The test key is not a production key: the built-in set refuses the same list.
+  assert.equal(await verifySignedRegionList(signed, MAIN), null);
+});
+
+test('lower serials still verify; adoption order is the caller rule, refused vectors never verify', async () => {
+  const lower = parseSignedRegionList(vectors.regions.lowerSerial);
+  const lowerList = await verifySignedRegionList(lower, MAIN, TEST_KEYS);
+  assert.ok(lowerList !== null);
+  assert.equal(lowerList.serial, 41);
+  for (const name of Object.keys(vectors.regions.refused)) {
+    const bad = parseSignedRegionList(vectors.regions.refused[name]);
+    if (bad === null) continue;
+    assert.equal(await verifySignedRegionList(bad, MAIN, TEST_KEYS), null, name);
+  }
+  const tampered = parseSignedRegionList(vectors.regions.refused.tampered);
+  assert.equal(await verifySignedRegionList(tampered, MAIN, TEST_KEYS), null);
+});
+
+test('region origin rules drop untrusted, unpinned, unported, plaintext and mistyped entries', async () => {
+  const signed = parseSignedRegionList(vectors.regions.regionRules.signed);
+  assert.ok(signed !== null);
+  const list = await verifySignedRegionList(signed, MAIN, TEST_KEYS);
+  assert.ok(list !== null);
+  assert.deepEqual(list.regions.map((region) => region.id), vectors.regions.regionRules.kept);
+  const ipv6 = list.regions.find((region) => region.id === 'sh-2');
+  assert.equal(ipv6.origin, 'https://[2001:db8::7]:7443');
+  assert.ok(ipv6.pin !== null);
+});
+
+test('channel relay.regions vectors parse exactly as shared, invalid ones never do', () => {
+  for (const valid of vectors.channel.regions.valid) {
+    const message = parseRelayRegionsMessage(valid);
+    assert.ok(message !== null, JSON.stringify(valid.regions));
+    assert.equal(message.list.payload, valid.list.payload);
+    assert.deepEqual(message.regions, valid.regions.map((entry) => ({ id: entry.id, rtt: entry.rtt ?? null })));
+  }
+  for (const invalid of vectors.channel.regions.invalid) {
+    assert.equal(parseRelayRegionsMessage(invalid), null);
+  }
+  assert.equal(RELAY_REGIONS_FEATURE, vectors.channel.feature);
+});
+
+test('relay.prefer is built as the shared vectors carry it, at most two valid ids', () => {
+  for (const valid of vectors.channel.prefer.valid) {
+    const built = buildPreferMessage(valid.regions, valid.list);
+    assert.equal(built.type, 'relay.prefer');
+    assert.deepEqual(built.regions, valid.regions.slice(0, 2));
+    assert.deepEqual(built.list, { key: valid.list.key, payload: valid.list.payload, signature: valid.list.signature });
+  }
+  const built = buildPreferMessage(['hk-1', 'sh-1', 'main', 'BAD_ID'], vectors.channel.prefer.valid[0].list);
+  assert.deepEqual(built.regions, ['hk-1', 'sh-1']);
+  assert.equal(isRelayDrainMessage('{"type":"drain"}'), true);
+  assert.equal(isRelayDrainMessage('{"type":"pong"}'), false);
+  assert.equal(isRelayDrainMessage('pong'), false);
+});
+
+test('relay.own parses for information only, null or endpoint, never malformed', () => {
+  assert.deepEqual(parseRelayOwnMessage({ type: 'relay.own', own: null }), { own: null });
+  const own = parseRelayOwnMessage({
+    type: 'relay.own', own: { url: 'https://relay.example.com', rtt: 22, pin: 'AAAA' },
+  });
+  assert.equal(own.own.url, 'https://relay.example.com');
+  assert.equal(own.own.rtt, 22);
+  assert.equal(own.own.pin, null);
+  assert.equal(parseRelayOwnMessage({ type: 'relay.own', own: { url: 'not an origin' } }), null);
+  assert.equal(parseRelayOwnMessage({ type: 'relay.regions' }), null);
+});
+
+test('localized names follow the Chinese fallback chain and plain language tags', () => {
+  const names = { 'zh-CN': '上海', 'zh-Hant': '上海（繁）', en: 'Shanghai' };
+  assert.equal(localizedRegionName('Shanghai', names, 'zh-CN'), '上海');
+  assert.equal(localizedRegionName('Shanghai', names, 'zh-TW'), '上海（繁）');
+  assert.equal(localizedRegionName('Shanghai', names, 'zh-HK'), '上海（繁）');
+  assert.equal(localizedRegionName('Shanghai', names, 'zh'), '上海');
+  assert.equal(localizedRegionName('Shanghai', names, 'en-US'), 'Shanghai');
+  assert.equal(localizedRegionName('Shanghai', names, 'en'), 'Shanghai');
+  assert.equal(localizedRegionName('Shanghai', {}, 'zh-CN'), 'Shanghai');
+  assert.equal(localizedRegionName('Shanghai', names, 'fr'), 'Shanghai');
+});
+
+test('relay preference parses auto, official and bare ids; own degrades to auto', () => {
+  assert.deepEqual(parseRelayPreference(null), { kind: 'auto' });
+  assert.deepEqual(parseRelayPreference('auto'), { kind: 'auto' });
+  assert.deepEqual(parseRelayPreference(''), { kind: 'auto' });
+  assert.deepEqual(parseRelayPreference('official:hk-1'), { kind: 'official', id: 'hk-1' });
+  assert.deepEqual(parseRelayPreference('hk-1'), { kind: 'official', id: 'hk-1' });
+  assert.deepEqual(parseRelayPreference('own:https://relay.example.com'), { kind: 'auto' });
+  assert.equal(relayPreferenceRaw({ kind: 'official', id: 'hk-1' }), 'official:hk-1');
+  assert.equal(relayPreferenceRaw({ kind: 'auto' }), 'auto');
+});
+
+test('region cache roundtrips and rejects corrupt persistence', () => {
+  const cache = {
+    version: 1, signed: parseSignedRegionList(vectors.regions.signed), etag: '"abc"', serial: 42,
+  };
+  const parsed = parseRegionCache(serializeRegionCache(cache));
+  assert.deepEqual(parsed, cache);
+  assert.equal(parseRegionCache('not json'), null);
+  assert.equal(parseRegionCache('{"version":2}'), null);
+  assert.equal(parseRegionCache(JSON.stringify({ version: 1, signed: { key: 'BAD KEY' }, serial: 1 })), null);
+  assert.deepEqual(parseRegionCache(JSON.stringify({ version: 1, signed: null, etag: null, serial: -1 })),
+    { version: 1, signed: null, etag: null, serial: -1 });
+});
+
+// --- Ranking and measurement ---
+
+function fixtureRegions() {
+  return {
+    hk: { id: 'hk-1', name: 'Hong Kong', names: {}, origin: 'https://hk.relay.kettu.sh', pin: null, state: 'active' },
+    sh: { id: 'sh-1', name: 'Shanghai', names: {}, origin: 'https://sh.relay.kettu.sh', pin: null, state: 'active' },
+    tyo: { id: 'tyo-2', name: 'Tokyo', names: {}, origin: 'https://tyo.relay.kettu.sh', pin: null, state: 'probe' },
+    main: { id: 'main', name: 'Global', names: {}, origin: MAIN, pin: null, state: 'active' },
+  };
+}
+
+test('rankRegions sorts by the whole path, both legs known before either missing', () => {
+  const { hk, sh, main } = fixtureRegions();
+  const device = { [hk.origin]: 40, [sh.origin]: 100, [main.origin]: 200 };
+  const legs = [
+    { region: hk, hostRtt: 100 },
+    { region: sh, hostRtt: 10 },
+    { region: main, hostRtt: null },
+  ];
+  const ranked = rankRegions(legs, (region) => device[region.origin] ?? null);
+  assert.deepEqual(ranked.map((region) => region.id), ['sh-1', 'hk-1', 'main']);
+  const unknown = rankRegions(legs, () => null);
+  assert.deepEqual(unknown.map((region) => region.id), ['hk-1', 'sh-1', 'main']);
+});
+
+test('fastestRegions takes the two fastest active regions only', () => {
+  const { hk, sh, tyo, main } = fixtureRegions();
+  const list = { serial: 1, regions: [main, sh, hk, tyo] };
+  const times = { [hk.origin]: 30, [sh.origin]: 20, [main.origin]: 10, [tyo.origin]: 1 };
+  assert.deepEqual(fastestRegions(list, (region) => times[region.origin] ?? null), ['main', 'sh-1']);
+  assert.deepEqual(fastestRegions(list, () => null), []);
+});
+
+function rankedInput(overrides = {}) {
+  const { hk, sh, main } = fixtureRegions();
+  return {
+    hostRegions: [
+      { region: hk, hostRtt: 20 },
+      { region: sh, hostRtt: 30 },
+      { region: main, hostRtt: 5 },
+    ],
+    deviceRtt: () => null,
+    hostUrls: [MAIN],
+    main: MAIN,
+    hasRelayToken: true,
+    relayTokensFeature: true,
+    isDrained: () => false,
+    includeOfficial: true,
+    preference: { kind: 'auto' },
+    officialOrigin: (id) => (id === 'main' ? MAIN : { 'hk-1': hk.origin, 'sh-1': sh.origin }[id] ?? null),
+    ...overrides,
+  };
+}
+
+test('rankedEndpoints orders by whole path, pushes drained last and hoists the selection', () => {
+  const { hk, sh } = fixtureRegions();
+  const times = { [hk.origin]: 50, [sh.origin]: 40, [MAIN]: 60 };
+  const input = rankedInput({ deviceRtt: (origin) => times[origin] ?? null });
+  // full paths: hk 70, sh 70, main 65 → main first, the device leg breaks the tie.
+  assert.deepEqual(rankedEndpoints(input), [MAIN, sh.origin, hk.origin]);
+  const drained = rankedInput({
+    deviceRtt: (origin) => times[origin] ?? null,
+    isDrained: (origin) => origin === MAIN,
+  });
+  assert.deepEqual(rankedEndpoints(drained), [sh.origin, hk.origin, MAIN]);
+  const chosen = rankedInput({
+    deviceRtt: (origin) => times[origin] ?? null,
+    preference: { kind: 'official', id: 'sh-1' },
+  });
+  assert.equal(rankedEndpoints(chosen)[0], sh.origin);
+  const chosenMain = rankedInput({
+    deviceRtt: (origin) => times[origin] ?? null,
+    preference: { kind: 'official', id: 'main' },
+  });
+  assert.equal(rankedEndpoints(chosenMain)[0], MAIN);
+});
+
+test('rankedEndpoints falls back to host urls, gates tokens and keeps pinned regions', () => {
+  const { hk, sh } = fixtureRegions();
+  const noHostRegions = rankedInput({ hostRegions: null, hostUrls: ['https://eu.kettu.sh'] });
+  assert.deepEqual(rankedEndpoints(noHostRegions), ['https://eu.kettu.sh', MAIN]);
+  const untrusted = rankedInput({ hostRegions: null, hostUrls: ['https://evil.example.com'] });
+  assert.deepEqual(rankedEndpoints(untrusted), [MAIN]);
+  const noToken = rankedInput({ hostRegions: null, hasRelayToken: false, relayTokensFeature: true });
+  assert.deepEqual(rankedEndpoints(noToken), [MAIN]);
+  const legacyRelay = rankedInput({ hostRegions: null, hasRelayToken: false, relayTokensFeature: false });
+  assert.deepEqual(rankedEndpoints(legacyRelay), [MAIN]);
+  const off = rankedInput({ includeOfficial: false });
+  assert.deepEqual(rankedEndpoints(off), []);
+  const pinned = { id: 'pin-1', name: 'Pinned', names: {}, origin: 'https://203.0.113.7:7443', pin: 'AAAA', state: 'active' };
+  const withPinned = rankedInput({
+    hostRegions: [{ region: pinned, hostRtt: 1 }, { region: hk, hostRtt: 20 }, { region: sh, hostRtt: 30 }],
+    deviceRtt: () => null,
+  });
+  // Certificate-pinned regions are dialed with SPKI pinning, not dropped.
+  assert.equal(rankedEndpoints(withPinned).includes(pinned.origin), true);
+});
+
+test('measureRoundTrips measures every region with bounded concurrency', async () => {
+  let running = 0;
+  let peak = 0;
+  const times = await measureRoundTrips(['a', 'b', 'c', 'd', 'e', 'f'], async (origin) => {
+    running++;
+    peak = Math.max(peak, running);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running--;
+    return origin === 'c' ? null : 10;
+  }, 2);
+  assert.equal(peak, 2);
+  assert.equal(times.size, 6);
+  assert.equal(times.get('c'), null);
+  assert.equal(times.get('a'), 10);
+});
+
+// --- Device list merge ---
+
+function listedHost(overrides = {}) {
+  return {
+    relayId: 'eh7ddx5bksrgcytl7bkai36se4',
+    publicKey: encodeBase64Url(randomBytes(32)),
+    name: 'Studio',
+    platform: 'darwin',
+    relays: [MAIN],
+    ...overrides,
+  };
+}
+
+function clientRow(overrides = {}) {
+  return {
+    id: 'client-1', kind: 'desktop', name: 'Studio', os: 'macOS', version: '1.0',
+    lastUsedAt: 900, current: false, ...overrides,
+  };
+}
+
+test('collectAccountHosts merges relays, drops paired keys and reports refusal kinds', async () => {
+  const host = listedHost();
+  const body = JSON.stringify({ hosts: [{ id: host.relayId, key: host.publicKey, name: host.name, platform: host.platform }] });
+  const fetch = async (origin) => ({ status: 200, body: origin.includes('eu') ? JSON.stringify({ hosts: [] }) : body });
+  const result = await collectAccountHosts([MAIN, 'https://eu.kettu.sh'], 'token', [], fetch);
+  assert.equal(result.kind, 'listed');
+  assert.equal(result.hosts.length, 1);
+  assert.deepEqual(result.hosts[0].relays, [MAIN]);
+  const everywhere = await collectAccountHosts([MAIN, 'https://eu.kettu.sh'], 'token', [],
+    async () => ({ status: 200, body }));
+  assert.deepEqual(everywhere.hosts[0].relays, [MAIN, 'https://eu.kettu.sh']);
+  const paired = await collectAccountHosts([MAIN], 'token', [host.publicKey], fetch);
+  assert.deepEqual(paired.hosts, []);
+  const refused = await collectAccountHosts([MAIN], 'token', [], async () => ({ status: 401, body: '{}' }));
+  assert.equal(refused.kind, 'signedOut');
+  const down = await collectAccountHosts([MAIN], 'token', [], async () => null);
+  assert.equal(down.kind, 'unavailable');
+  const garbage = await collectAccountHosts([MAIN], 'token', [], async () => ({ status: 200, body: 'not json' }));
+  assert.equal(garbage.kind, 'unavailable');
+});
+
+test('mergeAccountComputers matches by key and name, ranks connect first, offline last', () => {
+  const now = 1000;
+  const host = listedHost();
+  const known = { id: 'known-1', publicKey: host.publicKey, name: 'Studio', platform: 'darwin' };
+  const added = mergeAccountComputers([host], [clientRow()], [known], null, now);
+  assert.equal(added.length, 1);
+  assert.equal(added[0].state.kind, 'added');
+  assert.equal(added[0].state.hostId, 'known-1');
+  assert.equal(added[0].client.id, 'client-1');
+
+  const connect = mergeAccountComputers([host], [clientRow()], [], null, now);
+  assert.equal(connect[0].state.kind, 'connect');
+  assert.equal(connect[0].state.host.relayId, host.relayId);
+
+  const remoteOff = mergeAccountComputers([], [clientRow({ lastUsedAt: now - 1000 * 60 })], [], null, now);
+  assert.equal(remoteOff[0].state.kind, 'remoteOff');
+  const listedDown = mergeAccountComputers(null, [clientRow({ lastUsedAt: now - 1000 * 60 })], [], null, now);
+  assert.equal(listedDown[0].state.kind, 'offline');
+  const offline = mergeAccountComputers([], [clientRow({ lastUsedAt: now - 1000 * 600 })], [], null, now);
+  assert.equal(offline[0].state.kind, 'offline');
+  assert.equal(offline[0].state.lastSeen, now - 600000);
+
+  // Phones, this device and unknown kinds never become rows.
+  const phones = mergeAccountComputers([], [
+    clientRow({ id: 'phone', kind: 'ios', name: 'Phone' }),
+    clientRow({ id: 'me', current: true }),
+    clientRow({ id: 'unknown', kind: undefined, name: 'Mystery' }),
+  ], [], null, now);
+  assert.equal(phones.length, 0);
+
+  // A client known by name only is added, and one name never makes two rows.
+  const byName = mergeAccountComputers([], [clientRow({ name: 'studio' }), clientRow({ id: 'client-2', name: 'Studio' })],
+    [{ id: 'known-2', publicKey: encodeBase64Url(randomBytes(32)), name: 'STUDIO', platform: 'darwin' }], null, now);
+  assert.equal(byName.length, 1);
+  assert.equal(byName[0].state.kind, 'added');
+  assert.equal(byName[0].state.hostId, 'known-2');
+
+  // Rank order: connect, added, remoteOff, offline — stable inside a rank.
+  const second = listedHost({ relayId: 'aeiscmkbkfqxdamrugy4dupb6e', name: 'Workshop' });
+  const rows = mergeAccountComputers(
+    [second, host],
+    [clientRow(), clientRow({ id: 'idle', name: 'Idle', lastUsedAt: now - 1000 * 60 })],
+    [], null, now);
+  assert.deepEqual(rows.map((row) => row.state.kind), ['connect', 'connect', 'remoteOff']);
+  assert.equal(rows[0].name, 'Workshop');
+
+  // A paired host whose welcome named this account is added even when nothing lists it.
+  const silent = mergeAccountComputers([], [], [
+    { id: 'known-3', publicKey: encodeBase64Url(randomBytes(32)), name: 'Quiet', platform: 'linux', account: 'acc-1' },
+    { id: 'known-4', publicKey: encodeBase64Url(randomBytes(32)), name: 'Other', platform: 'linux', account: 'acc-2' },
+  ], 'acc-1', now);
+  assert.deepEqual(silent.map((row) => row.name), ['Quiet']);
+  assert.equal(silent[0].state.kind, 'added');
+});
+
+// --- Account service device endpoints ---
+
+function serviceFixture() {
+  const fixture = { requests: [], now: 100000, respond: null };
+  const transport = {
+    async request(path, method, headers, body) {
+      const request = { path, method, headers, body };
+      fixture.requests.push(request);
+      if (fixture.respond) return fixture.respond(request);
+      return { status: 200, body: '{}' };
+    },
+  };
+  fixture.service = new AccountService(transport, () => fixture.now);
+  return fixture;
+}
+
+test('clients parse keeps unknown kinds, drops invalid rows, signOutClient deletes by id', async () => {
+  const f = serviceFixture();
+  f.respond = async () => ({
+    status: 200,
+    body: JSON.stringify({
+      clients: [
+        { id: 'a', kind: 'desktop', name: 'Studio', os: 'macOS', version: '1.0', lastUsedAt: '2026-11-30T10:00:00.000Z', current: false },
+        { id: 'b', kind: 'quantum', name: 'Future', os: '', version: null, lastUsedAt: null, current: false },
+        { id: 'c', kind: 'harmonyos', name: 'Phone', os: 'HarmonyOS', version: null, lastUsedAt: 'bad date', current: true },
+        { name: 'no id' },
+        'garbage',
+      ],
+    }),
+  });
+  const clients = await f.service.clients('access-token');
+  assert.equal(clients.length, 3);
+  assert.equal(clients[0].lastUsedAt, Date.parse('2026-11-30T10:00:00.000Z'));
+  assert.equal(clients[1].kind, undefined);
+  assert.equal(clients[2].lastUsedAt, null);
+  assert.equal(clients[2].current, true);
+  assert.equal(f.requests[0].method, 'GET');
+  assert.equal(f.requests[0].headers.Authorization, 'Bearer access-token');
+
+  f.respond = async () => ({ status: 204, body: '' });
+  await f.service.signOutClient('access-token', 'client/x');
+  assert.equal(f.requests.at(-1).method, 'DELETE');
+  assert.equal(f.requests.at(-1).path, '/api/v1/me/clients/client%2Fx');
+
+  const row = parseListedClient({ id: 'x', name: 'n', kind: 'daemon', lastUsedAt: '2026-11-30T10:00:00Z' });
+  assert.equal(row.kind, 'daemon');
+  assert.equal(parseListedClient({ id: '', name: 'n' }), null);
+});
+
+function sessionFixture() {
+  const vault = {
+    value: null,
+    read() { return this.value; },
+    write(value) { this.value = value; },
+  };
+  const crypto = {
+    randomToken: (bytes) => randomBytes(bytes).toString('base64url'),
+    challenge: async (verifier) => createHash('sha256').update(verifier).digest('base64url'),
+  };
+  const fixture = { vault, requests: [], now: 100000, states: [], respond: null };
+  const reading = {
+    account: { id: 'account-id', email: 'test@example.invalid', name: 'Test' },
+    subscription: { status: 'active' },
+  };
+  const transport = {
+    async request(path, method, headers, body) {
+      fixture.requests.push({ path, method, headers, body });
+      if (fixture.respond) return fixture.respond(path);
+      const result = path === '/api/v1/me' ? reading :
+        path === '/api/v1/relay/token' ? { token: `relay-${fixture.requests.length}`, expiresAt: fixture.now + 3600000 } :
+        path === '/api/v1/me/clients' ? { clients: [] } :
+        { access_token: `access-${fixture.requests.length}`, refresh_token: `refresh-${fixture.requests.length}`, expires_in: 3600 };
+      return { status: 200, body: JSON.stringify(result) };
+    },
+  };
+  fixture.service = new AccountService(transport, () => fixture.now);
+  fixture.session = new AccountSession(fixture.service, vault, crypto,
+    (state) => fixture.states.push(state), () => fixture.now);
+  fixture.login = async () => {
+    await fixture.session.signIn(
+      { kind: 'harmonyos', name: 'Phone', os: 'HarmonyOS', arch: 'arm64', version: '0.0.1' },
+      async () => {});
+    const pending = JSON.parse(vault.value).pending;
+    await fixture.session.completeSignIn(`sh.kettu.harmonyos:/signin/callback?state=${pending.state}&code=code`);
+  };
+  return fixture;
+}
+
+test('relay tokens are cached, renewed inside ten minutes of expiry and refreshed when refused', async () => {
+  const f = sessionFixture();
+  await f.login();
+  const first = await f.session.relayToken();
+  assert.ok(first !== null);
+  const fetches = f.requests.filter((request) => request.path === '/api/v1/relay/token').length;
+  const second = await f.session.relayToken();
+  assert.equal(second.token, first.token);
+  assert.equal(f.requests.filter((request) => request.path === '/api/v1/relay/token').length, fetches);
+  // Inside the renewal window the token is exchanged again.
+  f.now = first.expiresAt - 5 * 60 * 1000;
+  const renewed = await f.session.relayToken();
+  assert.notEqual(renewed.token, first.token);
+  // A refusal forces a fresh token even outside the window.
+  f.now = 100000;
+  const same = await f.session.relayToken('never-issued');
+  assert.equal(same.token, renewed.token);
+  const fresh = await f.session.relayToken(renewed.token);
+  assert.notEqual(fresh.token, renewed.token);
+});
+
+test('session clients and signOutClient ride the authorized retry, signed out gives null', async () => {
+  const f = sessionFixture();
+  assert.equal(await f.session.clients(), null);
+  await f.login();
+  f.respond = async (path) => {
+    if (path === '/api/v1/me/clients') {
+      return {
+        status: 200,
+        body: JSON.stringify({ clients: [{ id: 'a', kind: 'desktop', name: 'Studio', os: '', version: null, lastUsedAt: null, current: false }] }),
+      };
+    }
+    return { status: 200, body: JSON.stringify({ access_token: 'access-x', refresh_token: 'refresh-x', expires_in: 3600 }) };
+  };
+  const clients = await f.session.clients();
+  assert.equal(clients.length, 1);
+  f.respond = async () => ({ status: 204, body: '' });
+  assert.equal(await f.session.signOutClient('a'), true);
+  assert.equal(f.requests.at(-1).method, 'DELETE');
+});
+
+// --- Discovery pairing state machine ---
+
+function transportPair() {
+  const make = () => {
+    const transport = {
+      frameHandler: null,
+      closeHandler: null,
+      peer: null,
+      closed: false,
+      send(frame) {
+        if (this.closed) throw new Error('Transport closed');
+        queueMicrotask(() => {
+          if (!this.peer.closed && this.peer.frameHandler) this.peer.frameHandler(frame.slice());
+        });
+        return Promise.resolve();
+      },
+      close() {
+        if (this.closed) return;
+        this.closed = true;
+        const handler = this.closeHandler;
+        const peer = this.peer;
+        queueMicrotask(() => {
+          if (handler) handler(1000, 'closed');
+          if (!peer.closed) {
+            peer.closed = true;
+            if (peer.closeHandler) peer.closeHandler(1000, 'closed');
+          }
+        });
+      },
+      onFrame(handler) { this.frameHandler = handler; },
+      onClose(handler) { this.closeHandler = handler; },
+    };
+    return transport;
+  };
+  const a = make();
+  const b = make();
+  a.peer = b;
+  b.peer = a;
+  return { device: a, host: b };
+}
+
+const HOST_RELAY_ID = 'eh7ddx5bksrgcytl7bkai36se4';
+
+async function discoveryHostFixture({ closeReason = null } = {}) {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const deviceKey = await crypto.generateX25519KeyPair();
+  const pair = transportPair();
+  const received = [];
+  const hostNonce = crypto.randomBytes(32);
+  let handshake = null;
+  let hostChannel = null;
+  let deviceNonceSeen = null;
+  const fixture = {
+    deviceTransport: pair.device,
+    deviceKey,
+    hostNonce,
+    received,
+    hello: null,
+    welcome: {
+      type: 'welcome', protocol: 4,
+      host: { name: 'Studio', platform: 'darwin', version: '1.2.3' },
+      device: { id: 'device-1', name: 'Phone' }, role: 'owner', terminal: false,
+      features: [], addresses: [{ host: '192.168.1.8', port: 47821 }], account: 'acc-1',
+    },
+    deviceNonce: () => deviceNonceSeen,
+    handshakeHash: () => (handshake !== null && handshake.finished ? handshake.handshakeHash : null),
+    async code() {
+      return pairCode(fixture.handshakeHash(), hostNonce, deviceNonceSeen);
+    },
+  };
+  const respond = async (value) => {
+    if (value.type === 'pair-commit') {
+      if (closeReason !== null) {
+        await hostChannel.send({ kind: 'json', value: { type: 'closing', reason: closeReason } });
+        pair.host.close();
+        return;
+      }
+      await hostChannel.send({ kind: 'json', value: { type: 'pair-nonce', nonce: encodeBase64Url(hostNonce) } });
+    } else if (value.type === 'pair-reveal') {
+      deviceNonceSeen = decodeBase64Url(value.nonce);
+    } else if (value.type === 'hello') {
+      fixture.hello = value;
+    } else if (value.type === 'pair-confirm') {
+      await hostChannel.send({ kind: 'json', value: fixture.welcome });
+    }
+  };
+  const pump = async (frame) => {
+    if (handshake === null) {
+      handshake = await NoiseHandshake.create({
+        pattern: 'IK', role: 'responder', staticKey: hostKey, prologue: DISCOVER_PROLOGUE,
+      });
+    }
+    if (!handshake.finished) {
+      await handshake.readMessage(frame);
+      const reply = await handshake.writeMessage();
+      hostChannel = new EncryptedChannel(await handshake.split(), {
+        write(bytes) {
+          return pair.host.send(bytes);
+        },
+        message(message) {
+          if (message.kind !== 'json') return;
+          received.push(message.value);
+          void respond(message.value);
+        },
+        end() {},
+      });
+      await pair.host.send(reply);
+      return;
+    }
+    await hostChannel.receive(frame);
+  };
+  pair.host.onFrame((frame) => {
+    pump(frame).catch(() => {});
+  });
+  pair.host.onClose(() => {});
+  fixture.accountHost = {
+    relayId: HOST_RELAY_ID, publicKey: encodeBase64Url(hostKey.publicKey),
+    name: 'Studio', platform: 'darwin', relays: [MAIN],
+  };
+  return fixture;
+}
+
+async function until(condition, timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  while (!condition()) {
+    if (Date.now() > deadline) {
+      throw new Error('Timed out waiting for the pairing flow');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+test('account discovery pairing runs commit, reveal, compare and welcome end to end', async () => {
+  const fixture = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({
+      type: 'hello', protocol: { min: 1, max: 4 },
+      client: { kind: 'harmonyos', version: '0.0.1', platform: 'HarmonyOS' },
+      device: { name: 'Phone', model: 'test' },
+    }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  const comparing = steps.find((step) => step.kind === 'compare' && !step.matched);
+  assert.ok(comparing !== undefined, JSON.stringify(steps));
+  // The code the device shows is the one the host computes from the same transcript.
+  assert.equal(comparing.code, await fixture.code());
+  assert.match(comparing.code, /^\d{6}$/);
+  assert.equal(fixture.received[0].type, 'pair-commit');
+  assert.equal(fixture.received[1].type, 'pair-reveal');
+  assert.equal(fixture.received[2].type, 'hello');
+  assert.equal(fixture.hello.device.name, 'Phone');
+  await pairing.confirm(true);
+  await until(() => steps.some((step) => step.kind === 'added'));
+  const added = steps.find((step) => step.kind === 'added');
+  assert.ok(added !== undefined, JSON.stringify(steps));
+  assert.equal(added.host.name, 'Studio');
+  assert.equal(added.host.platform, 'darwin');
+  assert.equal(added.host.version, '1.2.3');
+  assert.equal(added.host.account, 'acc-1');
+  assert.equal(added.host.lastRelay, MAIN);
+  assert.equal(added.host.relay.id, HOST_RELAY_ID);
+  assert.deepEqual(added.host.relay.urls, [MAIN]);
+  assert.equal(added.host.hostKey, fixture.accountHost.publicKey);
+  assert.deepEqual(added.host.addresses, [{ host: '192.168.1.8', port: 47821 }]);
+  assert.deepEqual(steps.map((step) => step.kind), ['connecting', 'compare', 'compare', 'added']);
+  assert.equal(steps[2].matched, true);
+  assert.equal(fixture.received.at(-1).type, 'pair-confirm');
+  await running;
+});
+
+test('a closing reason before the nonce fails pairing with its mapped failure', async () => {
+  for (const [reason, failure] of [['busy', 'busy'], ['other_account', 'other_account'], ['remote_off', 'host_offline'], ['unknown', 'void']]) {
+    const fixture = await discoveryHostFixture({ closeReason: reason });
+    const steps = [];
+    const pairing = new AccountPairing(
+      fixture.accountHost, fixture.deviceKey,
+      () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+      async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+      (step) => steps.push(step));
+    await pairing.run();
+    const failed = steps.find((step) => step.kind === 'failed');
+    assert.ok(failed !== undefined, reason);
+    assert.equal(failed.failure, failure, reason);
+  }
+  assert.equal(accountClosingFailure('cooling_down'), 'cooling_down');
+  assert.equal(accountClosingFailure('rejected'), 'rejected');
+  assert.equal(accountClosingFailure('stopping'), 'host_offline');
+});
+
+test('rejecting the comparison or cancelling ends the pairing without a host', async () => {
+  const fixture = await discoveryHostFixture();
+  const steps = [];
+  const pairing = new AccountPairing(
+    fixture.accountHost, fixture.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: fixture.deviceTransport, origin: MAIN }),
+    (step) => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some((step) => step.kind === 'compare'));
+  await pairing.confirm(false);
+  await until(() => steps.some((step) => step.kind === 'failed'));
+  const failed = steps.find((step) => step.kind === 'failed');
+  assert.ok(failed !== undefined);
+  assert.equal(failed.failure, 'void');
+  await running;
+
+  const cancelled = await discoveryHostFixture();
+  const more = [];
+  const second = new AccountPairing(
+    cancelled.accountHost, cancelled.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => ({ transport: cancelled.deviceTransport, origin: MAIN }),
+    (step) => more.push(step));
+  const pending = second.run();
+  await until(() => more.some((step) => step.kind === 'compare'));
+  second.cancel();
+  await pending;
+  assert.equal(more.some((step) => step.kind === 'added'), false);
+});
+
+test('an unreachable dial fails with its pairing failure before any step past connecting', async () => {
+  const steps = [];
+  const pairing = new AccountPairing(
+    { relayId: HOST_RELAY_ID, publicKey: encodeBase64Url(randomBytes(32)), name: 'X', platform: 'linux', relays: [MAIN] },
+    await currentCryptoPrimitives().generateX25519KeyPair(),
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '0', platform: 'test' } }),
+    async () => { throw new AccountPairingUnreached('host_offline'); },
+    (step) => steps.push(step));
+  await pairing.run();
+  assert.deepEqual(steps.map((step) => step.kind), ['connecting', 'failed']);
+  assert.equal(steps[1].failure, 'host_offline');
+});
+
+// --- Relay dialing for discovery ---
+
+function dialerFixture(plan) {
+  const calls = [];
+  return {
+    calls,
+    dialer: {
+      async dialDirect() { throw new Error('no direct in discovery'); },
+      async dialRelay(origin, hostId, token) {
+        calls.push({ origin, hostId, token });
+        const outcome = plan(origin, token, calls.length);
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      },
+    },
+  };
+}
+
+function fakeTransport() {
+  return {
+    send: async () => {},
+    close() {},
+    onFrame() {},
+    onClose() {},
+  };
+}
+
+test('dialAccountHost joins the first answering relay and refreshes a forbidden token once', async () => {
+  const host = { relayId: HOST_RELAY_ID, publicKey: '', name: 'X', platform: 'linux', relays: [MAIN, 'https://eu.kettu.sh'] };
+  const good = fakeTransport();
+  const { calls, dialer } = dialerFixture((origin, token) => {
+    if (token === 'tok1') return new HostClosedError('forbidden');
+    return good;
+  });
+  let refusals = [];
+  const result = await dialAccountHost(host, dialer, {
+    timeout: 500, stagger: 20,
+    async getRelayToken(refused) {
+      refusals.push(refused);
+      return refused === '' ? 'tok1' : 'tok2';
+    },
+  });
+  assert.equal(result.transport, good);
+  assert.equal(calls[0].token, 'tok1');
+  assert.equal(calls.some((call) => call.token === 'tok2'), true);
+  assert.deepEqual(refusals, ['', 'tok1']);
+
+  const { dialer: noTokenDialer } = dialerFixture(() => good);
+  await assert.rejects(
+    dialAccountHost(host, noTokenDialer, { async getRelayToken() { return null; } }),
+    (error) => error instanceof AccountPairingUnreached && error.failure === 'signed_out');
+
+  const { dialer: offlineDialer } = dialerFixture(() => new HostClosedError('offline'));
+  await assert.rejects(
+    dialAccountHost(host, offlineDialer, { timeout: 200, stagger: 10, async getRelayToken() { return 'tok'; } }),
+    (error) => error.failure === 'host_offline');
+
+  const { dialer: deadDialer } = dialerFixture(() => new Error('connection refused'));
+  await assert.rejects(
+    dialAccountHost(host, deadDialer, { timeout: 200, stagger: 10, async getRelayToken() { return 'tok'; } }),
+    (error) => error.failure === 'unreachable');
+
+  const { dialer: forbiddenDialer } = dialerFixture(() => new HostClosedError('forbidden'));
+  await assert.rejects(
+    dialAccountHost(host, forbiddenDialer, { timeout: 200, stagger: 10, async getRelayToken(refused) { return refused === '' ? 'tok' : 'tok'; } }),
+    (error) => error.failure === 'wrong_account');
+});
+
+// --- HostConnection relay dialing: endpoint resolution, forbidden retry, drain ---
+
+function hangingTransport() {
+  return {
+    send: async () => {},
+    close() {},
+    onFrame() {},
+    onClose() {},
+  };
+}
+
+async function connectionFixture() {
+  const { HostConnection } = await import('../main/ets/index.ts');
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const deviceKey = await crypto.generateX25519KeyPair();
+  const key = encodeBase64Url(hostKey.publicKey);
+  const host = {
+    id: key, hostKey: key, name: 'Studio', platform: 'linux', version: '1.0.0', route: 'direct',
+    addresses: [], relay: { id: HOST_RELAY_ID, urls: [MAIN] },
+  };
+  return { HostConnection, host, deviceKey };
+}
+
+test('resolveRelayEndpoints replaces the welcome urls and untrusted origins are filtered', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const calls = [];
+  const dialer = {
+    async dialDirect() { throw new Error('no direct'); },
+    async dialRelay(url, id, token) {
+      calls.push({ url, token });
+      return hangingTransport();
+    },
+  };
+  const connection = new HostConnection(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    getRelayToken: async () => 'account-token',
+    resolveRelayEndpoints: () => ['https://hk.relay.kettu.sh', 'https://evil.example.com', MAIN],
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  const pending = connection.connect(host, deviceKey).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  connection.disconnect();
+  await pending;
+  assert.equal(calls.length >= 1, true);
+  assert.equal(calls[0].url, 'https://hk.relay.kettu.sh');
+  assert.equal(calls[0].token, 'account-token');
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  assert.equal(calls.every((call) => call.url !== 'https://evil.example.com'), true);
+});
+
+test('a forbidden relay close refreshes the relay token and redials once', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const calls = [];
+  const dialer = {
+    async dialDirect() { throw new Error('no direct'); },
+    async dialRelay(url, id, token) {
+      calls.push({ url, token });
+      if (token === 'tok1') {
+        throw new HostClosedError('forbidden');
+      }
+      return hangingTransport();
+    },
+  };
+  const asked = [];
+  const connection = new HostConnection(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    getRelayToken: async (refused) => {
+      asked.push(refused);
+      return refused === 'tok1' ? 'tok2' : 'tok1';
+    },
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  const pending = connection.connect(host, deviceKey).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  connection.disconnect();
+  await pending;
+  assert.deepEqual(asked, [undefined, 'tok1']);
+  assert.deepEqual(calls.map((call) => call.token), ['tok1', 'tok2']);
+});
+
+test('a refused token without a fresher one does not redial', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const calls = [];
+  const dialer = {
+    async dialDirect() { throw new Error('no direct'); },
+    async dialRelay(url, id, token) {
+      calls.push({ url, token });
+      throw new HostClosedError('forbidden');
+    },
+  };
+  const connection = new HostConnection(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    getRelayToken: async () => 'same-token',
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  const pending = connection.connect(host, deviceKey).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  connection.disconnect();
+  await pending;
+  assert.equal(calls.length, 1);
+});
+
+test('the relay drain callback reaches the connection options', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  let captured = null;
+  const dialer = {
+    async dialDirect() { throw new Error('no direct'); },
+    async dialRelay(url, id, token, onDrain) {
+      captured = onDrain;
+      return hangingTransport();
+    },
+  };
+  const drained = [];
+  const connection = new HostConnection(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    getRelayToken: async () => 'account-token',
+    onRelayDrain: (origin) => drained.push(origin),
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  const pending = connection.connect(host, deviceKey).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  connection.disconnect();
+  await pending;
+  assert.equal(typeof captured, 'function');
+  captured(MAIN);
+  assert.deepEqual(drained, [MAIN]);
+});

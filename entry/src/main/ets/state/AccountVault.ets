@@ -2,9 +2,8 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { decodeBase64Url, encodeBase64Url, utf8Decode, utf8Encode } from '@kettu/kit';
-import { AccountError } from './AccountService';
-import { AccountVault } from './AccountSession';
+import { AccountError, AccountVault, decodeBase64Url, encodeBase64Url, utf8Decode, utf8Encode } from '@kettu/kit';
+
 
 export class SecureAccountVault implements AccountVault {
   private path: string = '';

@@ -1,0 +1,195 @@
+// SPKI pinning for certificate-pinned relay nodes: extracting the SubjectPublicKeyInfo of a
+// leaf X.509 certificate from its DER, checking it against a base64url SHA-256 pin, parsing a
+// pinned node's origin into host, port and Host header, and the minimal HTTP/1.1 response head
+// the pinned ping reads. Ported from Kettu for iOS RelayPin.swift; pure logic, no platform APIs.
+
+import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
+
+const PIN_LEN = 32;
+const MAX_IP6 = 8;
+
+/**
+ * The base64url SHA-256 fingerprint of the certificate's SubjectPublicKeyInfo, or null when the
+ * DER cannot be parsed. The certificate is trusted no further than this pin: an SPKI match alone
+ * proves the server holds the key the signed region list promised.
+ */
+export async function certificatePin(der: Uint8Array): Promise<string | null> {
+  const spki = subjectPublicKeyInfo(der);
+  if (spki === null) {
+    return null;
+  }
+  return encodeBase64Url(await currentCryptoPrimitives().sha256(spki));
+}
+
+/** Whether `pin` matches the certificate's SPKI fingerprint. */
+export async function certificateMatchesPin(der: Uint8Array, pin: string): Promise<boolean> {
+  const found = await certificatePin(der);
+  return found !== null && found === pin;
+}
+
+interface DerElement {
+  tag: number;
+  content: number;
+  end: number;
+}
+
+/** One DER element at `offset`: its tag, content start and end, or null past the bytes' end. */
+function element(bytes: Uint8Array, offset: number): DerElement | null {
+  if (offset + 2 > bytes.length) {
+    return null;
+  }
+  const tag = bytes[offset];
+  let length = bytes[offset + 1];
+  let content = offset + 2;
+  if ((length & 0x80) !== 0) {
+    const count = length & 0x7f;
+    if (count < 1 || count > 4 || content + count > bytes.length) {
+      return null;
+    }
+    length = 0;
+    for (let i = 0; i < count; i++) {
+      length = (length << 8) | bytes[content + i];
+    }
+    content += count;
+  }
+  const end = content + length;
+  if (end > bytes.length) {
+    return null;
+  }
+  return { tag, content, end };
+}
+
+/** The complete SubjectPublicKeyInfo TLV of the leaf certificate, with tag and length. */
+export function subjectPublicKeyInfo(der: Uint8Array): Uint8Array | null {
+  // Certificate ::= SEQUENCE { tbsCertificate SEQUENCE { [0] version OPTIONAL, serialNumber,
+  // signature, issuer, validity, subject, subjectPublicKeyInfo, ... }, ... }
+  const certificate = element(der, 0);
+  if (certificate === null || certificate.tag !== 0x30) {
+    return null;
+  }
+  const tbs = element(der, certificate.content);
+  if (tbs === null || tbs.tag !== 0x30) {
+    return null;
+  }
+  let offset = tbs.content;
+  const first = element(der, offset);
+  if (first !== null && first.tag === 0xa0) {
+    offset = first.end;
+  }
+  for (let i = 0; i < 5; i++) {
+    const skipped = element(der, offset);
+    if (skipped === null || skipped.end > tbs.end) {
+      return null;
+    }
+    offset = skipped.end;
+  }
+  const info = element(der, offset);
+  if (info === null || info.tag !== 0x30 || info.end > tbs.end) {
+    return null;
+  }
+  return der.slice(offset, info.end);
+}
+
+export interface PinnedTarget {
+  host: string;
+  port: number;
+  /** The Host header value, with the port unless it is 443. */
+  hostHeader: string;
+}
+
+/** Whether `host` is a literal IPv4 or IPv6 address. */
+export function literalAddress(host: string): boolean {
+  const trimmed = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (/^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(trimmed)) {
+    return true;
+  }
+  const parts = trimmed.split(':');
+  return parts.length >= 3 && parts.length <= MAX_IP6 && trimmed.includes(':');
+}
+
+/**
+ * A `https://<ip>[:port]` pinned origin broken into host, port and Host header, or null for a
+ * name or a non-https origin: pinning protects only what a certificate can pin.
+ */
+export function pinnedTarget(origin: string): PinnedTarget | null {
+  const match = /^https:\/\/(\[[0-9a-fA-F:]+\]|[^/:]+)(?::(\d+))?$/.exec(origin);
+  if (match === null) {
+    return null;
+  }
+  const rawHost = match[1];
+  const port = match[2] === undefined ? 443 : parseInt(match[2], 10);
+  if (port < 1 || port > 65535) {
+    return null;
+  }
+  const trimmed = rawHost.startsWith('[') ? rawHost.slice(1, -1) : rawHost;
+  if (trimmed.length === 0 || !literalAddress(trimmed)) {
+    return null;
+  }
+  const formatted = trimmed.includes(':') ? `[${trimmed}]` : trimmed;
+  const hostHeader = port === 443 ? formatted : `${formatted}:${port}`;
+  return { host: trimmed, port, hostHeader };
+}
+
+export interface PinnedHttpHead {
+  status: number;
+  bodyLength: number;
+  /** Where the body starts within the read bytes. */
+  bodyStart: number;
+}
+
+/**
+ * The response head of a minimal HTTP/1.1 answer: status line, content length of the body to
+ * consume, and the body's offset. 204, 304 and 1xx carry no body by definition. Null while the
+ * head is incomplete or malformed.
+ */
+export function parsePinnedHttpHead(bytes: Uint8Array): PinnedHttpHead | null {
+  let end = -1;
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    if (bytes[i] === 0x0d && bytes[i + 1] === 0x0a && bytes[i + 2] === 0x0d && bytes[i + 3] === 0x0a) {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0) {
+    return null;
+  }
+  let text = '';
+  for (let i = 0; i < end; i++) {
+    text += String.fromCharCode(bytes[i]);
+  }
+  const lines = text.split('\r\n');
+  const statusLine = lines[0];
+  const parts = statusLine.split(' ').filter((part) => part.length > 0);
+  if (parts.length < 2 || !parts[0].startsWith('HTTP/1.')) {
+    return null;
+  }
+  const status = parseInt(parts[1], 10);
+  if (!Number.isSafeInteger(status) || status < 100 || status > 599) {
+    return null;
+  }
+  let bodyLength = 0;
+  if (status !== 204 && status !== 304 && !(status >= 100 && status < 200)) {
+    for (let i = 1; i < lines.length; i++) {
+      const colon = lines[i].indexOf(':');
+      if (colon < 0) {
+        continue;
+      }
+      if (lines[i].slice(0, colon).trim().toLowerCase() !== 'content-length') {
+        continue;
+      }
+      const parsed = parseInt(lines[i].slice(colon + 1).trim(), 10);
+      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        return null;
+      }
+      bodyLength = parsed;
+    }
+  }
+  return { status, bodyLength, bodyStart: end + 4 };
+}
+
+/** Whether a pin string is a valid base64url SHA-256 fingerprint, as the list carries them. */
+export function isValidPin(pin: string): boolean {
+  const raw = decodeBase64Url(pin);
+  return raw !== null && raw.length === PIN_LEN;
+}
