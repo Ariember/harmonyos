@@ -3,6 +3,8 @@
 export function agentMarkMedia(agentId: string, isDark: boolean): Resource | null {
   const harness = agentId.split('~')[0];
   switch (harness) {
+    case 'antigravity':
+      return $r('app.media.agent_antigravity');
     case 'claude-code':
       return isDark ? $r('app.media.agent_claude_code_dark') : $r('app.media.agent_claude_code');
     case 'codex':

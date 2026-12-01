@@ -2,8 +2,20 @@ import { LiveSessions } from './LiveSessions';
 import type { LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 
 interface PendingCall {
+  method: string;
   resolve(update: LiveSessionUpdate): void;
   reject(error: Error): void;
+}
+
+export class HostCallError extends Error {
+  readonly code: string;
+  readonly reason: string | undefined;
+
+  constructor(code: string, message: string, reason?: string) {
+    super(reason ?? message);
+    this.code = code;
+    this.reason = reason;
+  }
 }
 
 export class HostSessions {
@@ -24,12 +36,12 @@ export class HostSessions {
 
   call(request: LiveSessionRequest, upload?: Uint8Array): Promise<LiveSessionUpdate> {
     return new Promise((resolve, reject) => {
-      this.calls.set(request.id, { resolve, reject });
+      this.calls.set(request.id, { method: request.method, resolve, reject });
       void this.send(JSON.stringify(request), upload).catch((error: Error) => this.fail(request.id, error));
     });
   }
 
-  receive(raw: string): void {
+  receive(raw: unknown): void {
     const update = this.wire.receive(raw);
     if (update === null) return;
     const id = update.ack?.requestId ?? update.error?.requestId;
@@ -37,7 +49,7 @@ export class HostSessions {
       const call = this.calls.get(id);
       if (!call) return;
       this.calls.delete(id);
-      if (update.error) call.reject(new Error(update.error.reason ?? update.error.code));
+      if (update.error) call.reject(new HostCallError(update.error.code, update.error.message, update.error.reason));
       else call.resolve(update);
     }
     if (update.thread !== undefined && update.ack === undefined && update.error === undefined) {
@@ -45,7 +57,7 @@ export class HostSessions {
       this.updates.delete(id);
       this.updates.set(id, update);
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
-    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined) {
+    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined || update.artifactsChanged || update.publishedMarks !== undefined) {
       this.flush();
       this.publish(update);
     }
@@ -75,5 +87,11 @@ export class HostSessions {
     this.updates.clear();
     for (const id of this.calls.keys()) this.fail(id, new Error('offline'));
     this.wire.reset();
+  }
+
+  cancelCalls(prefix: string): void {
+    for (const [id, call] of this.calls) {
+      if (call.method.startsWith(prefix)) this.fail(id, new Error('offline'));
+    }
   }
 }

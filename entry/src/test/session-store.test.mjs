@@ -73,6 +73,22 @@ test('a closed session with history accepts a new prompt and keeps the previous 
   assert.deepEqual(f.store.activeThread.entries.map(entry => entry.text), ['Earlier reply', 'Continue']);
 });
 
+test('a late artifact list cannot replace a newer host revision or another computer’s list', async t => {
+  const f = setup(t, 'ready', []);
+  const row = { id: 'same', project: '', title: 'New', version: 2, updatedAt: 5 };
+  f.store.artifacts = [{ ...row, hostId: 'another' }];
+  const requests = [];
+  f.respond = request => request.params.deleted ? [] : new Promise(resolve => requests.push(resolve));
+  const slow = f.store.refreshArtifacts('host');
+  const fast = f.store.refreshArtifacts('host');
+  requests[1]([row]);
+  await fast;
+  requests[0]([{ ...row, title: 'Old', version: 1 }]);
+  await slow;
+  assert.deepEqual(f.store.artifacts.map(a => [a.hostId, a.title]), [['another', 'New'], ['host', 'New']]);
+  assert.deepEqual(f.store.artifactLoading, []);
+});
+
 test('typing updates the composer without publishing changes to the conversation page', t => {
   const f = setup(t, 'ready', [{ id: 'reply', kind: 'agent', markdown: 'First.\n\nSecond.' }]);
   const pageWrites = [];

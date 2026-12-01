@@ -8,6 +8,7 @@ import { ComponentContent } from '@kit.ArkUI';
 import type { HostSummary, PlanStep, SessionSummary, ThreadEntry } from '@kettu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { PageTitleBar } from '../components/PageTitleBar';
 import type { KettuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
@@ -58,7 +59,7 @@ const READY_WINDOW_MS: number = 24 * 3600 * 1000;
 // Room the scrolling lists keep clear below their last row for the floating mode capsule.
 const CAPSULE_SPACE: number = 92;
 
-// Liquid glass material shared by floating bars and round chrome buttons on this screen
+// Backdrop blur for the floating mode capsule
 // (rule: docs/architecture.md "Liquid glass material"). colorMode follows the in-app
 // theme rather than the system theme; inactiveColor keeps control usable when the blur
 // is deactivated (window unfocused or low-computing-power device).
@@ -205,7 +206,15 @@ export struct OverviewPage {
   private Body(items: OvItem[]) {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
-        this.NavBar();
+        PageTitleBar({
+          title: this.strings.navOverview, backLabel: this.strings.back,
+          palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
+          menu: { value: [{ content: {
+            icon: $r('sys.symbol.more'), label: this.strings.ovMore,
+            componentId: 'ovHostScope', action: () => this.openHostMenu(),
+          } }] },
+          onBack: () => this.onBack(),
+        });
         if (items.length === 0) {
           this.EmptyState();
         } else if (this.mode === 'inbox') {
@@ -224,52 +233,6 @@ export struct OverviewPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.app);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Navigation bar: round back / more buttons flanking the centered 总览 title.
-  // ---------------------------------------------------------------------------
-
-  @Builder
-  private NavBar() {
-    Stack({ alignContent: Alignment.Center }) {
-      Text(this.strings.navOverview)
-        .fontSize(scaledFont(17, this.textStep()))
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.palette.ink)
-        .maxLines(1);
-      Row() {
-        this.RoundButton('back', () => {
-          this.onBack();
-        });
-        Blank();
-        Stack() {
-          this.RoundButton('more', () => {
-            this.openHostMenu();
-          });
-        }
-        .id('ovHostScope');
-      }
-      .width('100%');
-    }
-    .width('100%')
-    .height(56)
-    .padding({ left: 16, right: 16 });
-  }
-
-  @Builder
-  private RoundButton(icon: string, action: () => void) {
-    Stack() {
-      KettuIcon({ icon, iconSize: 19, tint: this.palette.ink });
-    }
-    .width(40)
-    .height(40)
-    .borderRadius(20)
-    .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, glassBlurOptions(this.isDark, this.palette.card))
-    .border({ width: 0.5, color: this.palette.line })
-    .shadow({ radius: 8, color: this.isDark ? '#33000000' : '#0F000000', offsetY: 1 })
-    .accessibilityText(icon === 'back' ? this.strings.back : this.strings.ovMore)
-    .onClick(action);
   }
 
   // ---------------------------------------------------------------------------

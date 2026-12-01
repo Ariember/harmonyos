@@ -1,101 +1,423 @@
-// Usage & Plan Limits tab aligned with Kettu for iOS UsageView.
-
-import type { UsagePlanLimit } from '@kettu/kit';
+import type { HostSummary } from '@kettu/kit';
 import type { AppStore } from '../state/AppStore';
+import type { UsageHostState, UsagePage, UsageState } from '../state/UsageTypes';
+import type { UsageLimitsCard, UsageLimitsFullest } from '../state/UsageLimitsModel';
+import { refreshUsageLimits, usageLimitsFullest, usageLimitsLength, usageLimitsTitle } from '../state/UsageLimitsModel';
+import { usageLimitsFullestLine } from '../state/UsageLimitsFormat';
+import { UsageLimitsRings } from '../components/UsageLimitsRings';
+import { AgentBubble } from '../components/AgentMark';
+import { UsageLimitsAccountPage } from '../components/UsageLimitsAccountPage';
+import { UsageLimitsResetSheet } from '../components/UsageLimitsResetSheet';
+import type { UsageScope, UsageMetric, UsageRange } from '../state/UsageTypes';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
+import { KettuIcon } from '../components/KettuIcon';
+import { UsageFormat, usageText } from '../components/UsageFormat';
+import { UsageDashboard } from '../components/UsageDashboard';
+import { UsageFilters } from '../components/UsageFilters';
+import { UsageLimitsSection } from '../components/UsageLimitsSection';
+import { keepUsageFilterSelection, loadUsageFilterSelection, sameUsageRange } from '../components/UsageFilterState';
+import type { UsageFilterSelection, UsageFilterOption } from '../components/UsageFilterState';
+import { usageKind, usageValue } from '../components/UsageStats';
 
 @Component
 export struct UsageTabView {
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
-  // Room kept clear below the last card for the floating dock.
   @Prop bottomSpace: number = 96;
+  @Prop @Watch('refresh') refreshRequest: number = 0;
+  @State selection: UsageFilterSelection = loadUsageFilterSelection();
   onDockScroll: (delta: number, atTop: boolean) => void = () => {};
+  onBusy: (busy: boolean) => void = () => {};
   private scroller: Scroller = new Scroller();
+  @State private accountKey: string = '';
+  @State private resetKey: string = '';
+  @State private accountOpen: boolean = false;
+  @State private resetOpen: boolean = false;
+  @State private resetBusy: boolean = false;
+  @State private accountRefreshFailed: boolean = false;
+  @State private accountBusy: boolean = false;
+  private mounted: boolean = false;
 
-  private limitColor(percent: number): string {
-    if (percent >= 90) {
-      return this.palette.limitBad;
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.store.openUsage();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.store.closeUsage();
+    this.onBusy(false);
+  }
+
+  private async refresh(): Promise<void> {
+    this.onBusy(true);
+    try {
+      await Promise.all([this.store.refreshUsage(), this.store.refreshUsageLimits()]);
+    } finally {
+      if (this.mounted) this.onBusy(false);
     }
-    if (percent >= 70) {
-      return this.palette.limitWarn;
+  }
+
+  private select(next: UsageFilterSelection): void {
+    const previous = this.selection;
+    this.selection = next;
+    keepUsageFilterSelection(next);
+    if (!sameUsageRange(previous.range, next.range)) this.store.setUsageRange(next.range);
+    if (previous.scope !== next.scope) this.store.setUsageScope(next.scope);
+  }
+
+  private selectHost(id: string): void {
+    this.store.selectedHostId = id || null;
+    this.store.updateUsageHosts();
+  }
+
+  private change(range: UsageRange, scope: UsageScope, metric: UsageMetric, agentId: string): void {
+    this.select({ range, scope, metric, agentId });
+  }
+
+  private card(key: string): UsageLimitsCard | null {
+    return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean => card.key === key) ?? null;
+  }
+
+  private cardTitle(key: string): string {
+    const card = this.card(key);
+    return card ? usageLimitsTitle(card, this.store.usageLimits.cards) : this.t('Plan limits', '套餐限额');
+  }
+
+  private cardToday(): number | null {
+    const card = this.card(this.accountKey);
+    let total: number | null = null;
+    for (const place of card?.places ?? []) {
+      const host = this.store.usage?.today[place.hostId];
+      if (place.connected && host) total = (total ?? 0) + (host.byAgent[place.agentId] ?? 0);
     }
-    return this.palette.limitOk;
+    return total;
+  }
+
+  private async refreshAccount(): Promise<void> {
+    const card = this.card(this.accountKey);
+    if (!card || this.accountBusy) return;
+    this.accountBusy = true;
+    const ok = await refreshUsageLimits(card, (hostId: string, id: string) => this.store.refreshUsageLimit(hostId, id));
+    if (this.accountKey === card.key) this.accountRefreshFailed = !ok;
+    this.accountBusy = false;
+  }
+
+  private showReset(card: UsageLimitsCard): void {
+    this.resetKey = card.key;
+    this.resetOpen = true;
+  }
+
+  private t(en: string, zh: string): string { return usageText(this.strings.language, en, zh); }
+  private font(base: number): number { return scaledFont(base, this.store.textSizeIndex); }
+
+  private title(state: UsageState): string {
+    let tokens = 0;
+    let hasTotal = false;
+    for (const host of state.hosts) {
+      const read = state.today[host.id];
+      if (read !== undefined) { tokens += read.total; hasTotal = true; }
+    }
+    if (!hasTotal) {
+      if (!state.hosts.some((host: UsageHostState): boolean => host.online)) {
+        return this.t('No computer is online', '没有电脑在线');
+      }
+      if (state.loading) return this.t("Reading today's usage…", '正在读取今天的用量…');
+      return this.t("Today's usage is unavailable", '暂时无法读取今天的用量');
+    }
+    if (tokens === 0) return this.t('Nothing used today', '今天尚无用量');
+    const value = UsageFormat.count(tokens, this.strings.language);
+    return this.t(value + ' tokens today', '今天 ' + value + ' token');
+  }
+
+  private name(id: string): string {
+    for (const host of this.store.usageLimitHosts) {
+      const match = host.agents.find(agent => agent.id === id);
+      if (match) return match.name;
+    }
+    return id;
+  }
+
+  private hostOptions(state: UsageState): UsageFilterOption[] {
+    return this.store.hosts.map((host: HostSummary): UsageFilterOption => {
+      const online = host.signal ? host.signal === 'connected' : host.connection !== 'offline';
+      const value = state.today[host.id];
+      return { id: host.id, name: host.name, online, value: online && value !== undefined ?
+        UsageFormat.count(value.total, this.strings.language) : '—' };
+    });
+  }
+
+  private agentOptions(page: UsagePage | null): UsageFilterOption[] {
+    if (!page) return [];
+    const totals = new Map<string, number>();
+    for (const row of page.summary.days) {
+      const at = page.starts[row.day];
+      if (at >= page.range.from && at < page.range.to) {
+        totals.set(row.agentId, (totals.get(row.agentId) ?? 0) +
+          (usageValue(row.parts, this.selection.metric, this.selection.scope) ?? 0));
+      }
+    }
+    return page.summary.agents.map((id: string): UsageFilterOption => {
+      const value = totals.get(id) ?? 0;
+      return { id, name: this.name(id), value: value > 0 ?
+        UsageFormat.value(value, usageKind(this.selection.metric, this.selection.scope), this.strings.language) : '—' };
+    });
+  }
+
+  private readTime(at: number): string {
+    const date = new Date(at);
+    const clock = date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
+    return date.toDateString() === new Date().toDateString() ? clock : UsageFormat.day(at, this.strings.language) + ' ' + clock;
+  }
+
+  private hostNotice(host: UsageHostState): string {
+    if (host.online && host.error) return host.name + (host.readAt === null ?
+      this.t(' · usage unavailable', ' · 暂时无法读取用量') :
+      this.t(' · showing usage read ', ' · 显示上次读取的数据 ') + this.readTime(host.readAt));
+    if (host.online) return host.name + this.t(' has not answered yet', ' 尚未回应');
+    if (host.readAt === null) return host.name + this.t(' is offline · its usage shows once it is back', ' 已离线，重新连接后可查看用量');
+    return host.name + this.t(' is offline · as read ', ' 已离线 · 读取于 ') + this.readTime(host.readAt);
+  }
+
+  private allHostsValue(state: UsageState): string {
+    const values = Object.keys(state.today);
+    const sum = values.reduce((total: number, key: string) => total + state.today[key].total, 0);
+    return values.length ? UsageFormat.count(sum, this.strings.language) : '—';
+  }
+
+  private allAgentsValue(page: UsagePage | null): string {
+    if (!page) return '—';
+    const value = page.summary.models.reduce((total: number, row) =>
+      total + (usageValue(row.parts, this.selection.metric, page.scope) ?? 0), 0);
+    return value > 0 ? UsageFormat.value(value, usageKind(this.selection.metric, page.scope), this.strings.language) : '—';
+  }
+
+  private usedDays(page: UsagePage | null): number[] {
+    if (!page) return [];
+    return Array.from(new Set(page.summary.days.filter(row => row.parts.input + row.parts.output + row.parts.reasoning +
+      row.parts.cacheRead + row.parts.cacheWrite > 0).map(row => page.starts[row.day])));
+  }
+
+  private syncLabel(state: UsageState): string {
+    if (state.syncing) return this.t('Syncing…', '正在同步…');
+    if (state.syncError) return this.t("Couldn't sync", '同步失败');
+    const latest = (state.status?.logs ?? []).reduce((at: number, log) => Math.max(at, log.syncedAt ?? 0), 0);
+    return latest ? '⟳ ' + this.t('Synced ', '同步于 ') + this.readTime(latest) : '';
+  }
+
+  private rangeLabel(page: UsagePage): string {
+    const range = this.selection.range;
+    if (range.kind === 'custom') return UsageFormat.range(page.range, this.strings.language);
+    if (range.kind === 'all') return this.t('All time', '所有时间');
+    return range.days === 1 ? this.t('Today', '今天') : this.t('Last ' + range.days + ' days', '最近 ' + range.days + ' 天');
+  }
+
+  private agentNames(): Record<string, string> {
+    const names: Record<string, string> = {};
+    for (const host of this.store.usageLimitHosts) {
+      for (const agent of host.agents) {
+        if (!names[agent.id]) names[agent.id] = agent.name;
+      }
+    }
+    return names;
+  }
+
+  @Builder
+  private Filters() {
+    UsageFilters({
+      palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+      isDark: this.palette.app === '#141416', range: this.selection.range, scope: this.selection.scope,
+      metric: this.selection.metric, agentId: this.selection.agentId, hostId: this.store.selectedHostId ?? '',
+      hosts: this.hostOptions(this.store.usage!), agents: this.agentOptions(this.store.usage!.page),
+      allHostsValue: this.allHostsValue(this.store.usage!), allAgentsValue: this.allAgentsValue(this.store.usage!.page),
+      fromComputer: this.store.usage!.status?.fromComputer === true, firstUsage: this.store.usage!.page?.summary.first ?? null,
+      usedDays: this.usedDays(this.store.usage!.page), firstWeekday: this.store.usage!.page?.calendar.firstWeekday ?? 0,
+      syncLabel: this.syncLabel(this.store.usage!), syncFailed: !!this.store.usage!.syncError,
+      onRangeChange: (range: UsageRange) => this.change(range, this.selection.scope, this.selection.metric, this.selection.agentId),
+      onMetricChange: (metric: UsageMetric) => this.change(this.selection.range, this.selection.scope, metric, this.selection.agentId),
+      onScopeChange: (scope: UsageScope) => this.change(this.selection.range, scope, this.selection.metric, this.selection.agentId),
+      onAgentChange: (id: string) => this.change(this.selection.range, this.selection.scope, this.selection.metric, id),
+      onHostChange: (id: string) => this.selectHost(id),
+      onReset: () => { this.selectHost(''); this.change(this.selection.range, 'computer', 'tokens', ''); },
+      onOpenFilters: () => this.store.readUsageTodayForFilters(),
+    }).margin({ top: 22, bottom: 12 });
+  }
+
+  @Builder
+  private Dashboard() {
+    UsageDashboard({ page: this.store.usage!.page!, metric: this.selection.metric, agentId: this.selection.agentId || null,
+      agentNames: this.agentNames(), agentOrder: Object.keys(this.agentNames()), palette: this.palette,
+      language: this.strings.language, textSizeIndex: this.store.textSizeIndex, rangeLabel: this.rangeLabel(this.store.usage!.page!) });
+  }
+
+  @Builder
+  private Limits() {
+    UsageLimitsSection({ cards: this.store.usageLimits.cards, unreported: this.store.usageLimits.unreported,
+      palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+      isDark: this.palette.app === '#141416', now: Date.now(),
+      onOpenCard: (card: UsageLimitsCard) => {
+        this.accountKey = card.key; this.accountRefreshFailed = false; this.accountOpen = true;
+      },
+      onSpendReset: (card: UsageLimitsCard) => this.showReset(card),
+    }).margin({ top: 22 })
+      .bindSheet($$this.accountOpen, this.Account, { height: SheetSize.LARGE, dragBar: false,
+        showClose: false, backgroundColor: this.palette.desk });
+  }
+
+  @Builder
+  private Account() {
+    UsageLimitsAccountPage({ card: this.card(this.accountKey), title: this.cardTitle(this.accountKey), palette: this.palette,
+      language: this.strings.language, textSizeIndex: this.store.textSizeIndex, isDark: this.palette.app === '#141416',
+      today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
+      onBack: () => { this.accountOpen = false; }, onRefresh: () => { void this.refreshAccount(); },
+      onOpenUsage: (host: string, agent: string) => {
+        this.selectHost(host); this.change(this.selection.range, this.selection.scope, this.selection.metric, agent);
+        this.accountOpen = false;
+      }, onSpendReset: (card: UsageLimitsCard) => this.showReset(card)
+    }).bindSheet(this.resetOpen && this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false,
+      onWillDismiss: (action: DismissSheetAction) => { if (!this.resetBusy) action.dismiss(); },
+        onDisappear: () => { this.resetOpen = false; }, backgroundColor: this.palette.card });
+  }
+
+  @Builder
+  private Reset() {
+    if (this.card(this.resetKey)) {
+      UsageLimitsResetSheet({ card: this.card(this.resetKey)!, title: this.cardTitle(this.resetKey),
+        connected: this.card(this.resetKey)?.resets?.connected === true,
+        palette: this.palette, language: this.strings.language, textSizeIndex: this.store.textSizeIndex,
+        spendReset: (host: string, agent: string, credit: string, request: string) =>
+          this.store.spendUsageReset(host, agent, credit, request),
+        onBusyChange: (busy: boolean) => { this.resetBusy = busy; },
+        onCancel: () => { this.resetOpen = false; },
+        onSpent: (card: UsageLimitsCard) => {
+          this.resetOpen = false;
+          this.getUIContext().getPromptAction().showToast({ message: this.t('Used one reset.', '已使用一次重置。') });
+          void refreshUsageLimits(card, (host: string, agent: string) => this.store.refreshUsageLimit(host, agent));
+        },
+      });
+    } else {
+      this.Empty(this.t('Reset unavailable', '重置已不可用'), this.t('This account no longer reports a reset credit.', '此账号目前没有可用的重置次数。'));
+    }
+  }
+
+  @Builder
+  private Empty(title: string, detail: string) {
+    Column({ space: 8 }) {
+      KettuIcon({ icon: 'usage', iconSize: 30, tint: this.palette.ink3 });
+      Text(title).fontSize(this.font(18)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+      Text(detail).fontSize(this.font(14)).fontColor(this.palette.ink3).textAlign(TextAlign.Center);
+    }.width('100%').padding({ left: 24, right: 24, top: 36, bottom: 24 })
+  }
+
+  @Builder
+  private Notices() {
+    ForEach(this.store.usage!.hosts.filter((host: UsageHostState) => !host.online || this.store.usage!.late.includes(host.id) || (host.error !== null && this.store.usage!.error === null)), (host: UsageHostState) => {
+      Row({ space: 6 }) {
+        KettuIcon({ icon: 'computer', iconSize: 14, tint: this.palette.ink3 });
+        Text(this.hostNotice(host)).fontSize(this.font(13)).fontColor(this.palette.ink3);
+      }.width('100%').padding({ left: 4, top: 8 })
+    }, (host: UsageHostState) => host.id + '/' + host.online + '/' + host.readAt + '/' + (host.error !== null))
+    if (this.store.usage!.status?.unavailable || this.store.usage!.error !== null) {
+      Row({ space: 8 }) {
+        KettuIcon({ icon: 'alert', iconSize: 16, tint: this.palette.dangerStrong });
+        Text(this.store.usage!.status?.unavailable ? this.t('Restart Kettu on the computer to reopen its usage database.',
+          '无法读取用量数据库。请在电脑上重启 Kettu。') : this.store.usage!.page ?
+          this.t('Showing the last usage figures read.', '读取用量失败，当前显示上次读取的数据。') :
+          this.t('Usage could not be read.', '无法读取用量。')).fontSize(this.font(13)).fontColor(this.palette.ink2).layoutWeight(1);
+        Button(this.t('Try again', '重试')).fontSize(this.font(13)).fontColor(this.palette.control)
+          .backgroundColor(this.palette.subtle).onClick(() => { void this.refresh(); });
+      }.padding(12).width('100%').backgroundColor(this.palette.card).borderRadius(16).margin({ top: 10 })
+    }
+    if (this.store.usage!.status?.scanning && this.store.usage!.status!.scanning!.bytes > 0) {
+      Column({ space: 8 }) {
+        Text(this.t("Reading agents’ logs", '正在读取智能体日志') + ' · ' + this.store.usage!.status!.scanning!.doneFiles + ' / ' +
+          this.store.usage!.status!.scanning!.files).fontSize(this.font(13)).fontColor(this.palette.ink);
+        Progress({ value: this.store.usage!.status!.scanning!.doneBytes, total: this.store.usage!.status!.scanning!.bytes })
+          .width('100%').color(this.palette.control);
+      }.alignItems(HorizontalAlign.Start).padding(14).width('100%').backgroundColor(this.palette.card)
+        .borderRadius(16).margin({ top: 12 })
+    }
+  }
+
+  @Builder
+  private Content() {
+    if (this.store.usage!.hosts.length === 0) {
+      this.Empty(this.t('No computer yet', '尚未添加电脑'), this.t('Usage shows here once a computer is added.', '添加电脑后，即可在这里查看用量。'));
+    } else {
+      Text(this.title(this.store.usage!)).fontSize(this.font(26)).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
+        .width('100%').padding({ left: 4, right: 4, top: 8 });
+      if (usageLimitsFullest(this.store.usageLimits.cards, Date.now())) {
+        UsagePlanHeadline({ fullest: usageLimitsFullest(this.store.usageLimits.cards, Date.now())!, palette: this.palette,
+          language: this.strings.language, textSizeIndex: this.store.textSizeIndex });
+      }
+      this.Notices();
+      this.Limits();
+      if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageHostState) => host.online)) {
+        this.Filters();
+        if (this.store.usage!.page) {
+          if (this.store.usage!.page!.summary.days.length === 0 && this.store.usage!.page!.summary.first === null) {
+            this.Empty(this.t('No usage yet', '暂无用量'), this.store.usage!.status?.fromComputer ?
+              this.t('Usage appears here as the agents run.', '智能体运行后，用量将显示在这里。') :
+              this.t('To include terminal sessions, turn on Usage on this computer in Kettu settings.',
+                '要纳入终端会话的用量，请在电脑的 Kettu 设置中打开本机用量。'));
+          } else {
+            this.Dashboard();
+          }
+          if (this.selection.metric === 'cost' && this.store.usage!.page!.summary.pricesAsOf) {
+            Text(this.t('Costs are estimates at API prices of ', '费用按以下日期的 API 价格估算：') + this.store.usage!.page!.summary.pricesAsOf +
+              this.t('. Subscription charges may differ.', '。订阅的实际费用可能不同。'))
+              .fontSize(this.font(12.5)).fontColor(this.palette.ink3).padding({ top: 12, left: 4, right: 4 });
+          }
+        } else if (this.store.usage!.loading) {
+          LoadingProgress().width(24).height(24).margin({ top: 40 }).alignSelf(ItemAlign.Center);
+        }
+      }
+    }
   }
 
   build() {
-    Column({ space: 0 }) {
-      Column({ space: 4 }) {
-        Text(this.strings.tabUsage)
-          .fontSize(scaledFont(20, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.ink);
-        Text(this.strings.usageSubtitle)
-          .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3);
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding({ left: 16, right: 16, top: 14, bottom: 12 });
-
-      Scroll(this.scroller) {
-        Column({ space: 12 }) {
-          Text(this.strings.planLimitsHeader)
-            .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-            .fontWeight(600)
-            .fontColor(this.palette.ink3)
-            .width('100%')
-            .padding({ left: 4 });
-
-          ForEach(this.store.planLimits, (limit: UsagePlanLimit) => {
-            Column({ space: 10 }) {
-              Row() {
-                Column({ space: 2 }) {
-                  Text(limit.agentName)
-                    .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-                    .fontWeight(600)
-                    .fontColor(this.palette.ink);
-                  Text(`${limit.windowLabel} · ${this.strings.resetsInPrefix}${limit.resetsIn}`)
-                    .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3);
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1);
-
-                Text(`${limit.usedPercent}%`)
-                  .fontSize(scaledFont(16, this.store.textSizeIndex))
-                  .fontWeight(FontWeight.Bold)
-                  .fontColor(this.limitColor(limit.usedPercent));
-              }
-              .width('100%');
-
-              Progress({ value: limit.usedPercent, total: 100, type: ProgressType.Linear })
-                .width('100%')
-                .height(8)
-                .color(this.limitColor(limit.usedPercent))
-                .backgroundColor(this.palette.ringTrack);
-            }
-            .width('100%')
-            .padding(14)
-            .backgroundColor(this.palette.card)
-            .borderRadius(16)
-            .border({ width: 1, color: this.palette.lineSubtle });
-          }, (limit: UsagePlanLimit) => limit.id);
+    Scroll(this.scroller) {
+      Column() {
+        if (this.store.usage) {
+          this.Content();
         }
-        .padding({ left: 16, right: 16, bottom: this.bottomSpace });
-      }
-      .layoutWeight(1)
-      .align(Alignment.Top)
-      .onDidScroll((_x: number, y: number) => {
-        this.onDockScroll(y, this.scroller.currentOffset().yOffset <= 1);
-      })
-      .width('100%');
-    }
-    .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.desk);
+      }.alignItems(HorizontalAlign.Start).width('100%')
+        .padding({ top: 8, left: 16, right: 16, bottom: this.bottomSpace })
+    }.align(Alignment.Top).width('100%').height('100%').backgroundColor(this.palette.app)
+      .bindSheet(this.resetOpen && !this.accountOpen, this.Reset, { height: SheetSize.MEDIUM, dragBar: false,
+        onWillDismiss: (action: DismissSheetAction) => { if (!this.resetBusy) action.dismiss(); },
+        onDisappear: () => { this.resetOpen = false; }, backgroundColor: this.palette.card })
+      .onDidScroll((_x: number, y: number) => { this.onDockScroll(y, this.scroller.currentOffset().yOffset <= 1); })
+  }
+}
+
+@Component
+struct UsagePlanHeadline {
+  @Prop fullest: UsageLimitsFullest;
+  @Prop palette: ThemePalette;
+  @Prop language: string;
+  @Prop textSizeIndex: number;
+
+  private period(): string {
+    const window = this.fullest.window;
+    const weekly = usageLimitsLength(window.limit.window) === 604800000;
+    const percent = (window.reached ? 100 : window.percent) + '%';
+    return this.language === 'zh-CN' ? (weekly ? '本周限额的 ' : '限额的 ') + percent :
+      percent + (weekly ? ' of its week' : ' of its limit');
+  }
+
+  build() {
+    Row({ space: 5 }) {
+      AgentBubble({ agentId: this.fullest.card.agentId, agentName: this.fullest.title, isDark: this.palette.app === '#141416',
+        bubbleColor: '#00000000', bubbleSize: 20 });
+      Text(this.fullest.title + (this.language === 'zh-CN' ? ' 已用' : ' is at')).fontSize(scaledFont(15, this.textSizeIndex))
+        .fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+      UsageLimitsRings({ windows: [this.fullest.window], palette: this.palette, ringSize: 15 });
+      Text(this.period()).fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).fontWeight(500);
+    }.width('100%').padding({ left: 4, top: 6 }).accessibilityGroup(true)
+      .accessibilityText(usageLimitsFullestLine(this.fullest, this.language))
   }
 }

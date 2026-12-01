@@ -25,8 +25,9 @@ import { resolvePalette, ThemePalette } from '../theme/Palette';
 import { KettuStrings, stringsFor } from '../theme/Strings';
 import {
   DividerShowType, HdsBarStyle, HdsNavigation, HdsNavigationTitleMode, HdsTabs, HdsTabsController,
-  SystemMaterialParams, TextStyleMode, hdsMaterial,
+  TextStyleMode,
 } from '@kit.UIDesignKit';
+import { GLASS_MATERIAL } from '../components/PageTitleBar';
 import { KettuIcon } from '../components/KettuIcon';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { ArtifactsTabView } from './ArtifactsTabView';
@@ -65,10 +66,6 @@ function HostMenu(options: HostMenuOptions) {
 
 // Floating dock geometry (Android PhoneFloatingBottomBar: capsule + round compose button).
 const DOCK_HEIGHT: number = 56;
-const GLASS_MATERIAL: SystemMaterialParams = {
-  materialType: hdsMaterial.MaterialType.IMMERSIVE,
-  materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE,
-};
 
 @Entry
 @Component
@@ -88,6 +85,8 @@ struct Index {
   // without stalling behind a 700-row initial list build.
   @State shellReady: boolean = false;
   @State currentTab: number = 0;
+  @State usageRefresh: number = 0;
+  @State usageBusy: boolean = false;
   @State overlayRoute: OverlayRoute = 'none';
   // Session detail reached from the Overview returns there instead of the home shell.
   @State returnToOverview: boolean = false;
@@ -281,6 +280,7 @@ struct Index {
         });
       } else if (this.overlayRoute === 'hosts') {
         HostsView({
+          isDark: this.isDark(),
           store: this.store,
           palette: this.palette(),
           strings: this.strings(),
@@ -309,6 +309,7 @@ struct Index {
         });
       } else if (this.overlayRoute === 'settings') {
         SettingsPage({
+          isDark: this.isDark(),
           store: this.store,
           palette: this.palette(),
           strings: this.strings(),
@@ -438,7 +439,13 @@ struct Index {
   private MainTabs() {
     WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Column() {
-        this.TopBar();
+        if (this.currentTab === 2) {
+          this.ArtifactsTopBar();
+        } else if (this.currentTab === 3) {
+          this.UsageTopBar();
+        } else {
+          this.TopBar();
+        }
         if (this.store.searchActive) {
           this.SearchField();
         }
@@ -486,6 +493,7 @@ struct Index {
 
             TabContent() {
               ArtifactsTabView({
+                dark: this.isDark(),
                 store: this.store,
                 palette: this.palette(),
                 strings: this.strings(),
@@ -495,18 +503,24 @@ struct Index {
                 },
               });
             }
+            .onWillShow(() => this.store.showArtifactLibrary(true))
+            .onWillHide(() => this.store.showArtifactLibrary(false))
             .tabBar(this.DockItem(this.dockTabs()[2]))
 
             TabContent() {
-              UsageTabView({
-                store: this.store,
-                palette: this.palette(),
-                strings: this.strings(),
-                bottomSpace: this.dockSpace(),
-                onDockScroll: (delta: number, atTop: boolean) => {
-                  this.handleDockScroll(delta, atTop);
-                },
-              });
+              if (this.currentTab === 3) {
+                UsageTabView({
+                  store: this.store,
+                  palette: this.palette(),
+                  strings: this.strings(),
+                  bottomSpace: this.dockSpace(),
+                  refreshRequest: this.usageRefresh,
+                  onBusy: (busy: boolean) => { this.usageBusy = busy; },
+                  onDockScroll: (delta: number, atTop: boolean) => {
+                    this.handleDockScroll(delta, atTop);
+                  },
+                });
+              }
             }
             .tabBar(this.DockItem(this.dockTabs()[3]))
           }
@@ -553,6 +567,7 @@ struct Index {
       value: (this.store.selectedHostId === null ? '✓ ' : '') + this.strings().allComputers,
       action: () => {
         this.store.selectedHostId = null;
+        this.store.updateUsageHosts();
       },
     }];
     this.store.hosts.forEach((host: HostSummary) => {
@@ -560,6 +575,7 @@ struct Index {
         value: (this.store.selectedHostId === host.id ? '✓ ' : '') + host.name,
         action: () => {
           this.store.selectedHostId = host.id;
+          this.store.updateUsageHosts();
         },
       });
     });
@@ -577,6 +593,99 @@ struct Index {
     const id = this.store.selectedHostId;
     const host = id === null ? undefined : this.store.hosts.find((h: HostSummary) => h.id === id);
     return host === undefined ? this.strings().allComputers : host.name;
+  }
+
+  private usageRefreshing(): boolean {
+    return this.usageBusy || this.store.usageLimitsBusy || this.store.usage?.syncing === true;
+  }
+
+  private usageGlass(): BackgroundBlurStyleOptions {
+    return { policy: BlurStyleActivePolicy.ALWAYS_ACTIVE, inactiveColor: this.palette().tray,
+      colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT, adaptiveColor: AdaptiveColor.DEFAULT };
+  }
+
+  private accountInitial(): string {
+    const profile = this.account.reading?.account;
+    return (profile?.name || profile?.email || '').trim().slice(0, 1).toUpperCase();
+  }
+
+  @Builder
+  private UsageTopBar() {
+    Row({ space: 9 }) {
+      Button({ type: ButtonType.Circle }) {
+        if (this.accountInitial()) {
+          Text(this.accountInitial()).fontSize(16).fontWeight(600).fontColor(Color.White);
+        } else {
+          KettuIcon({ icon: 'user', iconSize: 18, tint: '#FFFFFF' });
+        }
+      }.width(36).height(36).backgroundColor(this.accountInitial() ? this.palette().fox : '#39424C')
+        .accessibilityText(this.strings().navAccount).onClick(() => this.openSettings());
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 6 }) {
+          KettuIcon({ icon: 'layers', iconSize: 17, tint: this.palette().ink });
+          Text(this.scopeLabel()).fontSize(15).fontWeight(500).fontColor(this.palette().ink)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+          KettuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette().ink3 });
+        }
+      }.id('hostScope').height(38).constraintSize({ maxWidth: '49%' }).padding({ left: 11, right: 11 })
+        .backgroundColor(Color.Transparent).backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, this.usageGlass())
+        .border({ width: 0.5, color: this.palette().line }).onClick(() => this.openHostMenu());
+      Blank();
+      Button({ type: ButtonType.Circle }) {
+        if (this.usageRefreshing()) {
+          LoadingProgress().width(18).height(18).color(this.palette().ink3);
+        } else {
+          KettuIcon({ icon: 'refresh', iconSize: 20, tint: this.palette().ink });
+        }
+      }.width(42).height(42).backgroundColor(Color.Transparent)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.usageGlass()).border({ width: 0.5, color: this.palette().line })
+        .accessibilityText(this.strings().language === 'zh-CN' ? '刷新用量' : 'Refresh usage')
+        .enabled(!this.usageRefreshing()).onClick(() => { this.usageRefresh++; });
+      Button({ type: ButtonType.Circle }) {
+        KettuIcon({ icon: 'search', iconSize: 20, tint: this.palette().ink });
+      }.width(42).height(42).backgroundColor(Color.Transparent)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.usageGlass()).border({ width: 0.5, color: this.palette().line })
+        .accessibilityText(this.strings().navSearch).onClick(() => {
+          this.currentTab = 0;
+          this.store.searchActive = true;
+        });
+    }.width('100%').height(52).padding({ left: 16, right: 16 });
+  }
+
+  private artifactGlass(): BackgroundBlurStyleOptions {
+    return { policy: BlurStyleActivePolicy.ALWAYS_ACTIVE, inactiveColor: this.palette().tray,
+      colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT };
+  }
+
+  @Builder
+  private ArtifactsTopBar() {
+    Row({ space: 10 }) {
+      Stack() {
+        if (this.account.reading?.account.name || this.account.reading?.account.email) {
+          Text((this.account.reading?.account.name || this.account.reading?.account.email || '').slice(0, 1).toUpperCase())
+            .fontColor(Color.White).fontWeight(FontWeight.Medium).fontSize(16);
+        } else {
+          KettuIcon({ icon: 'user', iconSize: 18, tint: '#FFFFFF' });
+        }
+      }.width(36).height(36).borderRadius(18).backgroundColor(this.palette().fox)
+      .accessibilityText(this.strings().navAccount).onClick(() => this.openSettings());
+      Row({ space: 7 }) {
+        KettuIcon({ icon: 'layers', iconSize: 16, tint: this.palette().ink });
+        Text(this.scopeLabel()).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().ink)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 145 });
+        KettuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette().ink3 });
+      }.height(38).padding({ left: 12, right: 12 }).borderRadius(20)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK, this.artifactGlass())
+      .border({ width: 0.5, color: this.palette().line }).id('hostScope').onClick(() => this.openHostMenu());
+      Blank().layoutWeight(1);
+      Stack() {
+        KettuIcon({ icon: 'search', iconSize: 19, tint: this.palette().ink });
+      }.width(42).height(42).borderRadius(21)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.artifactGlass()).border({ width: 0.5, color: this.palette().line })
+      .accessibilityText(this.strings().navSearch).onClick(() => {
+        if (this.store.searchActive) this.closeSearch(); else this.store.searchActive = true;
+      });
+    }.width('100%').height(56).padding({ left: 16, right: 16 });
   }
 
   // Android PhoneUnifiedTopBar: avatar, computer scope capsule, Overview and Search round buttons.
@@ -642,7 +751,7 @@ struct Index {
     Row({ space: 10 }) {
       Row({ space: 8 }) {
         KettuIcon({ icon: 'search', iconSize: 16, tint: this.palette().ink3 });
-        TextInput({ placeholder: this.strings().searchPlaceholder, text: this.store.searchQuery })
+        TextInput({ placeholder: this.currentTab === 2 ? (this.strings().language === 'zh-CN' ? '搜索产物标题' : 'Search artifact titles') : this.strings().searchPlaceholder, text: this.store.searchQuery })
           .layoutWeight(1)
           .height(38)
           .fontSize(15)

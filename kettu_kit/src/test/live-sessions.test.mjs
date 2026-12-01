@@ -5,6 +5,47 @@ import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts'
 import { OptimisticSend } from '../../../entry/src/main/ets/state/OptimisticSend.ts';
 import { ConversationRows } from '../main/ets/model/Conversation.ts';
 
+import { HostDownloads } from '../main/ets/protocol/HostDownloads.ts';
+import { documentPaper, slidesPaper } from '../main/ets/model/ArtifactPaper.ts';
+
+test('library uses the host, version and kind of each readable artifact', () => {
+  const wire = new LiveSessions('a', 'Desk');
+  const item = { id: 'same', title: 'Report', version: 2, updatedAt: 42, project: 'lab', pages: 2 };
+  const req = wire.listArtifacts(true);
+  assert.deepEqual(req.params, { deleted: true });
+  const result = response(wire, req, [null, item, { ...item, type: 'slides' }, { ...item, type: 'document' }]);
+  assert.deepEqual(result.artifacts.map(a => [a.hostId, a.kind, a.version]),
+    [['a', 'canvas', 2], ['a', 'slides', 2], ['a', 'document', 2]]);
+  assert.deepEqual(event(wire, { type: 'artifacts.changed' }), { artifactsChanged: true });
+  assert.ok(response(wire, wire.readArtifact('same', 2), { version: 1, html: '' }).error);
+  assert.equal(wire.artifactFile('same', 2, 'document.md').params.path, 'document.md');
+});
+
+test('file responses wait for the final frame and reject incomplete or oversized streams', () => {
+  const replies = [], cancelled = [];
+  const transfer = new HostDownloads(raw => replies.push(JSON.parse(raw)), id => cancelled.push(id));
+  transfer.begin(11, 2, 3, { type: 'text/markdown' });
+  transfer.begin(12, 4, 2, {});
+  transfer.append(2, Uint8Array.of(97, 98));
+  transfer.end(4, true);
+  transfer.append(2, Uint8Array.of(99));
+  transfer.end(2, true);
+  assert.deepEqual(replies.map(r => [r.id, r.type]), [[12, 'error'], [11, 'response']]);
+  assert.equal(replies[1].result.bytes, 'YWJj');
+  assert.equal(replies[1].result.type, 'text/markdown');
+  transfer.begin(13, 6, 2 ** 30, {});
+  assert.deepEqual(cancelled, [6]);
+  assert.equal(replies[2].type, 'error');
+});
+
+test('typed previews render content with escaped text and version-local image sources', () => {
+  const doc = documentPaper('# Title\n\n![plot](images/plot.png)\n\n<sample>', true);
+  assert.match(doc, /<h1>.*Title.*<\/h1>/);
+  assert.match(doc, /src="images\/plot.png"/);
+  assert.match(doc, /&lt;sample&gt;/);
+  assert.match(slidesPaper(JSON.stringify({ slides: [{ layout: 'quote', quote: 'Less < more' }] })), /Less &lt; more/);
+});
+
 const summary = (changes = {}) => ({
   id: 'session-1', agentId: 'codex', projectPath: 'E:\\code\\project',
   title: 'Chat', status: 'ready', attention: 'none', updatedAt: 123,
@@ -286,6 +327,19 @@ test('list refresh keeps newer events and ignores older concurrent replies', () 
   const refresh = client.listSessions();
   event(client, { type: 'session.removed', sessionId: 'session-1' });
   assert.deepEqual(response(client, refresh, [summary()]).sessions, []);
+});
+
+test('the composer receives the host suggestion from snapshots and patches until cleared', () => {
+  const client = new LiveSessions('host-1', 'Desktop');
+  const loaded = open(client, [], { session: summary({ suggestion: 'Run tests' }) });
+  assert.equal(loaded.thread.suggestion, 'Run tests');
+  const changed = patches(client, 1, [{ op: 'session.update', changes: { suggestion: 'Review changes' } }]);
+  assert.equal(changed.thread.suggestion, 'Review changes');
+  assert.equal(client.beginOptimistic('session-1', 'optimistic:1', 'Review changes', false, 10).suggestion, undefined);
+  client.rollbackOptimistic('session-1', 'optimistic:1');
+  assert.equal(client.thread('session-1').suggestion, 'Review changes');
+  const cleared = patches(client, 2, [{ op: 'session.update', changes: { suggestion: null } }]);
+  assert.equal(cleared.thread.suggestion, undefined);
 });
 
 test('snapshot and ordered patches map streaming, tool output, plans and queue state', () => {

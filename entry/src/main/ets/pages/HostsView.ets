@@ -4,6 +4,7 @@
 import type { HostSummary } from '@kettu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { PageTitleBar } from '../components/PageTitleBar';
 import type { KettuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { AccountComputersSection } from '../components/AccountComputersSection';
@@ -14,6 +15,7 @@ import { sessionStrings } from '../theme/SessionStrings';
 export struct HostsView {
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
   @Prop strings: KettuStrings;
   onBack: () => void = () => {};
 
@@ -48,36 +50,15 @@ export struct HostsView {
 
   build() {
     Column({ space: 0 }) {
-      Row({ space: 10 }) {
-        Button('‹ ' + this.strings.back)
-          .height(32)
-          .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-          .fontColor(this.palette.control)
-          .backgroundColor('transparent')
-          .padding({ left: 4, right: 8 })
-          .onClick(() => {
-            this.onBack();
-          });
-        Text(this.strings.hostsTitle)
-          .fontSize(scaledFont(19, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.ink)
-          .layoutWeight(1);
-        Button('+ ' + this.strings.addComputer)
-          .height(34)
-          .fontSize(scaledFont(13, this.store.textSizeIndex))
-          .fontColor(this.palette.primaryInk)
-          .backgroundColor(this.palette.primaryBg)
-          .borderRadius(999)
-          .padding({ left: 12, right: 12 })
-          .onClick(() => {
-            this.store.openPairingSheet();
-          });
-      }
-      .width('100%')
-      .padding({ left: 12, right: 16, top: 12, bottom: 10 })
-      .backgroundColor(this.palette.app)
-      .border({ width: { bottom: 1 }, color: this.palette.lineSubtle });
+      PageTitleBar({
+        title: this.strings.hostsTitle, backLabel: this.strings.back,
+        palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
+        menu: { value: [{ content: {
+          icon: $r('sys.symbol.plus'), label: this.strings.addComputer,
+          action: () => this.store.openPairingSheet(),
+        } }] },
+        onBack: () => this.onBack(),
+      });
 
       if (this.store.hostStorageError) {
         Text(this.strings.hostStorageFailed).fontColor(this.palette.danger);

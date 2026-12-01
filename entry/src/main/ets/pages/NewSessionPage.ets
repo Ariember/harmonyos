@@ -16,7 +16,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { SERIF_FONT_FAMILY } from '../theme/Typography';
 import { LengthMetrics } from '@kit.ArkUI';
-import { KettuIcon } from '../components/KettuIcon';
+import { PageTitleBar } from '../components/PageTitleBar';
 import { ComposerMenuLayer, NewSessionComposer } from '../components/NewSessionComposer';
 import type { ComposerCardKind, ComposerGeometry } from '../components/NewSessionComposer';
 
@@ -260,25 +260,11 @@ export struct NewSessionPage {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
-        // The page's bar: back, New session.
-        Row({ space: 12 }) {
-          Row() {
-            KettuIcon({ icon: 'back', iconSize: 20, tint: this.palette.ink });
-          }
-          .width(38)
-          .height(38)
-          .justifyContent(FlexAlign.Center)
-          .accessibilityText(this.strings.back)
-          .onClick(() => this.onBack());
-          Text(this.strings.newSession)
-            .fontSize(17)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.ink);
-        }
-        .width('100%')
-        .height(52)
-        .padding({ left: 8, right: 16 })
-        .alignItems(VerticalAlign.Center);
+        PageTitleBar({
+          title: this.strings.newSession, backLabel: this.strings.back,
+          palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
+          onBack: () => this.onBack(),
+        });
 
         // The fox and the desktop's greeting of the moment.
         Scroll() {

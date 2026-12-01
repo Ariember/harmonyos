@@ -17,6 +17,7 @@ import { relayRegions, RELAY_REGION_STATE_KEY, RelayRegionSnapshot, emptyRelaySn
 import { ConnectionSettings } from './ConnectionSettings';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
+import { PageTitleBar } from '../components/PageTitleBar';
 import type { KettuStrings } from '../theme/Strings';
 import { textSizeStepName } from '../theme/Strings';
 import { KettuType, MONO_FONT_FAMILY, scaledFont, systemScaleStepIndex, TEXT_SCALE_STEPS } from '../theme/Typography';
@@ -69,6 +70,7 @@ export struct SettingsPage {
   @StorageLink(RELAY_REGION_STATE_KEY) relaySnapshot: RelayRegionSnapshot = emptyRelaySnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
+  @Prop isDark: boolean = false;
   @Prop strings: KettuStrings;
   onBack: () => void = () => {};
   onOpenHosts: () => void = () => {};
@@ -225,7 +227,11 @@ export struct SettingsPage {
   build() {
     Stack() {
       Column() {
-        this.TopBar();
+        PageTitleBar({
+          title: this.title(), backLabel: this.strings.back,
+          palette: this.palette, isDark: this.isDark, textStep: this.store.textSizeIndex,
+          onBack: () => this.handleBack(),
+        });
         if (this.subPage === 'connection') {
           // The connection page pulls to refresh, which runs a full speed test.
           Refresh({ refreshing: $$this.refreshingConnection }) {
@@ -289,39 +295,6 @@ export struct SettingsPage {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.desk);
-  }
-
-  // Android SettingsTopBar: round back button, centered title, hairline divider.
-  @Builder
-  private TopBar() {
-    Column() {
-      Row() {
-        Stack() {
-          KettuIcon({ icon: 'back', iconSize: 18, tint: this.palette.ink });
-        }
-        .width(38)
-        .height(38)
-        .borderRadius(19)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line })
-        .onClick(() => {
-          this.handleBack();
-        });
-        Text(this.title())
-          .fontSize(scaledFont(17, this.store.textSizeIndex))
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.palette.ink)
-          .textAlign(TextAlign.Center)
-          .maxLines(1)
-          .layoutWeight(1);
-        Blank().width(38);
-      }
-      .width('100%')
-      .height(52)
-      .padding({ left: 12, right: 12 });
-      Divider().color(this.palette.lineSubtle).strokeWidth(0.5);
-    }
-    .backgroundColor(this.palette.app);
   }
 
   @Builder
