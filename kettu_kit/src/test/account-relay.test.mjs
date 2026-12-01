@@ -115,14 +115,15 @@ test('relay.prefer is built as the shared vectors carry it, at most two valid id
   assert.equal(isRelayDrainMessage('pong'), false);
 });
 
-test('relay.own parses for information only, null or endpoint, never malformed', () => {
+test('relay.own validates the endpoint pin and preserves the host timing', () => {
   assert.deepEqual(parseRelayOwnMessage({ type: 'relay.own', own: null }), { own: null });
   const own = parseRelayOwnMessage({
-    type: 'relay.own', own: { url: 'https://relay.example.com', rtt: 22, pin: 'AAAA' },
+    type: 'relay.own', own: { url: 'https://relay.example.com', rtt: 22, pin: encodeBase64Url(new Uint8Array(32)) },
   });
   assert.equal(own.own.url, 'https://relay.example.com');
   assert.equal(own.own.rtt, 22);
-  assert.equal(own.own.pin, null);
+  assert.equal(own.own.pin, encodeBase64Url(new Uint8Array(32)));
+  assert.equal(parseRelayOwnMessage({ type: 'relay.own', own: { url: 'https://relay.example.com', pin: 'AAAA' } }), null);
   assert.equal(parseRelayOwnMessage({ type: 'relay.own', own: { url: 'not an origin' } }), null);
   assert.equal(parseRelayOwnMessage({ type: 'relay.regions' }), null);
 });
@@ -139,13 +140,14 @@ test('localized names follow the Chinese fallback chain and plain language tags'
   assert.equal(localizedRegionName('Shanghai', names, 'fr'), 'Shanghai');
 });
 
-test('relay preference parses auto, official and bare ids; own degrades to auto', () => {
+test('relay preference parses auto, official, bare ids and owner origins', () => {
   assert.deepEqual(parseRelayPreference(null), { kind: 'auto' });
   assert.deepEqual(parseRelayPreference('auto'), { kind: 'auto' });
   assert.deepEqual(parseRelayPreference(''), { kind: 'auto' });
   assert.deepEqual(parseRelayPreference('official:hk-1'), { kind: 'official', id: 'hk-1' });
   assert.deepEqual(parseRelayPreference('hk-1'), { kind: 'official', id: 'hk-1' });
-  assert.deepEqual(parseRelayPreference('own:https://relay.example.com'), { kind: 'auto' });
+  assert.deepEqual(parseRelayPreference('own:https://relay.example.com'), { kind: 'own', origin: 'https://relay.example.com' });
+  assert.equal(relayPreferenceRaw({ kind: 'own', origin: 'https://relay.example.com' }), 'own:https://relay.example.com');
   assert.equal(relayPreferenceRaw({ kind: 'official', id: 'hk-1' }), 'official:hk-1');
   assert.equal(relayPreferenceRaw({ kind: 'auto' }), 'auto');
 });
@@ -808,6 +810,19 @@ test('dialAccountHost joins the first answering relay and refreshes a forbidden 
     (error) => error.failure === 'wrong_account');
 });
 
+test('account pairing confines the main relay credential to a main-only dial', async () => {
+  const host = { relayId: HOST_RELAY_ID, publicKey: '', name: 'X', platform: 'linux', relays: [MAIN] };
+  const { dialer, calls } = dialerFixture(() => fakeTransport());
+  const options = {
+    async getRelayToken() { return 'scoped'; },
+    async getMainRelayToken() { return 'main-only'; },
+  };
+  await dialAccountHost(host, dialer, options);
+  host.relays = ['https://eu.kettu.sh', MAIN];
+  await dialAccountHost(host, dialer, options);
+  assert.deepEqual(calls.map(call => [call.origin, call.token]), [[MAIN, 'main-only'], ['https://eu.kettu.sh', 'scoped']]);
+});
+
 // --- HostConnection relay dialing: endpoint resolution, forbidden retry, drain ---
 
 function hangingTransport() {
@@ -906,6 +921,117 @@ test('a refused token without a fresher one does not redial', async () => {
   connection.disconnect();
   await pending;
   assert.equal(calls.length, 1);
+});
+
+test('explicit owner pins and unverified IP relays never receive account credentials', async () => {
+  for (const owner of ['https://192.0.2.11:7443', 'https://owner.example', MAIN]) {
+    const { HostConnection, host, deviceKey } = await connectionFixture();
+    const pin = encodeBase64Url(new Uint8Array(32));
+    host.relay.own = { url: owner, pin };
+    const calls = [];
+    let asked = 0;
+    const connection = new HostConnection({
+      async dialRelay(url, id, token, onDrain, expectedPin) {
+        calls.push({ url, token, expectedPin });
+        throw new HostClosedError('forbidden');
+      },
+    }, {
+      appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+      getRelayToken: async () => { asked++; return 'fixture-relay-token'; },
+      getRelayPin: () => pin,
+      resolveRelayEndpoints: () => [owner],
+    }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+    await assert.rejects(connection.connect(host, deviceKey));
+    assert.deepEqual(calls, [{ url: owner, token: null, expectedPin: pin }]);
+    assert.equal(asked, 0);
+  }
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  let asked = 0;
+  let dialed = false;
+  const connection = new HostConnection({ async dialRelay() { dialed = true; } }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    getRelayToken: async () => { asked++; return 'fixture-relay-token'; },
+    resolveRelayEndpoints: () => ['https://192.0.2.12:7443'],
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  await assert.rejects(connection.connect(host, deviceKey), /No reachable host routes/);
+  assert.equal(asked, 0);
+  assert.equal(dialed, false);
+});
+
+test('official nodes with pins from the verified list receive only the relay token', async () => {
+  const { HostConnection, host, deviceKey } = await connectionFixture();
+  const origin = 'https://192.0.2.12:7443';
+  let called = false;
+  const connection = new HostConnection({
+    async dialRelay(url, id, token, onDrain, pin) {
+      called = true;
+      assert.equal(url, origin);
+      assert.equal(token, 'fixture-relay-token');
+      assert.equal(pin, undefined);
+      throw new HostClosedError('offline');
+    },
+  }, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
+    getRelayToken: async () => 'fixture-relay-token',
+    getRelayPin: url => url === origin ? encodeBase64Url(new Uint8Array(32)) : null,
+    resolveRelayEndpoints: () => [origin],
+  }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+  await assert.rejects(connection.connect(host, deviceKey));
+  assert.equal(called, true);
+});
+
+test('discovery refuses untrusted origins before obtaining a token', async () => {
+  let asked = false;
+  const host = { relayId: HOST_RELAY_ID, relays: ['https://owner.example', 'https://192.0.2.3:7443'] };
+  await assert.rejects(dialAccountHost(host, {}, {
+    async getRelayToken() { asked = true; return 'fixture-relay-token'; },
+  }), error => error.failure === 'unreachable');
+  assert.equal(asked, false);
+});
+
+test('a fast failed discovery relay advances once and stale stagger timers never redial', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const calls = [];
+  let finish;
+  const joined = new Promise(resolve => { finish = resolve; });
+  const host = { relayId: HOST_RELAY_ID, relays: [MAIN, 'https://eu.kettu.sh'] };
+  const pending = dialAccountHost(host, {
+    async dialRelay(origin) {
+      calls.push(origin);
+      if (origin === MAIN) throw new HostClosedError('offline');
+      return joined;
+    },
+  }, { getRelayToken: async () => 'fixture-relay-token', stagger: 20, timeout: 500 });
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(40);
+  await Promise.resolve();
+  assert.deepEqual(calls, host.relays);
+  finish(fakeTransport());
+  await pending;
+});
+
+test('account pairing preserves welcome relay changes and rejects an unsupported protocol', async () => {
+  for (const valid of [true, false]) {
+    const f = await discoveryHostFixture();
+    const own = { url: 'https://192.0.2.14:7443', pin: encodeBase64Url(new Uint8Array(32)) };
+    f.welcome.relay = { id: HOST_RELAY_ID, urls: [MAIN], own };
+    if (!valid) f.welcome.protocol = 99;
+    const steps = [];
+    const pairing = new AccountPairing(f.accountHost, f.deviceKey,
+      () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '1', platform: 'test' } }),
+      async () => ({ transport: f.deviceTransport, origin: MAIN }), step => steps.push(step));
+    const running = pairing.run();
+    await until(() => steps.some(step => step.kind === 'compare'));
+    await pairing.confirm(true);
+    await running;
+    const added = steps.find(step => step.kind === 'added');
+    if (valid) assert.deepEqual(added.host.relay.own, own);
+    else {
+      assert.equal(added, undefined);
+      assert.equal(steps.at(-1).failure, 'void');
+    }
+  }
 });
 
 test('the relay drain callback reaches the connection options', async () => {

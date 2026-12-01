@@ -15,8 +15,10 @@ import {
   dialAccountHost,
   HarmonyTransportDialer,
   HostSummary,
+  HostRelay,
   HostSignal,
   KnownHostRef,
+  ownRelayEndpoint,
   PairedHost,
   encodeBase64Url,
   utf8Encode,
@@ -25,6 +27,7 @@ import {
   QueuedMessage,
   QuestionAnswer,
   RELAY_REGIONS_FEATURE,
+  relayPreferenceRaw,
   SessionConfig,
   RELAY_URL,
   SessionSummary,
@@ -84,6 +87,7 @@ export interface PairingFlowState {
   kind: 'link' | 'account';
   step: 'input' | 'connecting' | 'verifying' | 'paired' | 'error';
   verificationCode: string;
+  matched?: boolean;
   errorMessage: string;
   /** The account pairing failure, for a kind 'account' error. */
   failure: string;
@@ -150,12 +154,17 @@ export class AppStore {
   private clients: Map<string, HostSessions> = new Map();
   private pendingPair: LiveHost | null = null;
   private pendingAccountPair: AccountPairing | null = null;
+  private pairingGeneration: number = 0;
+  private signedInAccount: string | undefined;
   private preferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
   private openGeneration: number = 0;
   threadError: string | null = null;
   readySession: string | null = null;
-  listError: boolean = false;
+  hostStorageError: boolean = false;
+  failedListHosts: string[] = [];
+  // The current list request, or zero after a successful full read.
+  private listRequests: Map<string, number> = new Map();
   activeThread: SessionThread = { sessionId: '', entries: [], queuedMessages: [] };
   conversation: ConversationRow[] = [];
   toolTimes: ToolTimes = new ToolTimes();
@@ -382,8 +391,7 @@ export class AppStore {
   }
 
   canUpload(hostId: string): boolean {
-    return this.connections.get(hostId)?.carriesBytes === true &&
-      this.hosts.some((host: HostSummary): boolean => host.id === hostId && this.signal(host) === 'connected');
+    return this.connections.get(hostId)?.carriesBytes === true && this.hostOnline(hostId);
   }
 
   private clientFor(hostId: string): HostSessions {
@@ -789,6 +797,7 @@ export class AppStore {
   }
 
   setForeground(foreground: boolean): void {
+    const returning = foreground && !this.foreground;
     this.foreground = foreground;
     if (foreground) {
       void this.refreshDevices();
@@ -797,6 +806,12 @@ export class AppStore {
       this.deviceCache?.flush();
     }
     for (const link of this.connections.values()) link.setForeground(foreground);
+    if (returning) {
+      for (const id of this.failedListHosts) {
+        const client = this.clients.get(id);
+        if (client && !this.listRequests.has(id) && this.hostOnline(id)) void this.loadHostList(id, client);
+      }
+    }
     const active = this.activeSessionId;
     if (active === null) return;
     if (foreground) this.scheduleHeld(active);
@@ -806,6 +821,17 @@ export class AppStore {
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
     for (const link of this.connections.values()) link.networkChanged(cellularOnly);
+    if (this.foreground) void this.refreshDevices();
+  }
+
+  accountChanged(): void {
+    const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
+    if (account === this.signedInAccount) return;
+    this.signedInAccount = account;
+    this.closePairingSheet();
+    this.preferSent.clear();
+    for (const link of this.connections.values()) link.accountChanged();
+    void this.refreshDevices();
   }
 
   closeConnections(): void {
@@ -818,7 +844,9 @@ export class AppStore {
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.preferSent.clear();
-    this.listError = false;
+    this.listRequests.clear();
+    this.failedListHosts = [];
+    this.hostStorageError = false;
   }
 
   // Only lists the host sent are saved, never restored copies with events on top. Copies are read
@@ -1020,15 +1048,38 @@ export class AppStore {
   }
 
   async refreshSessions(): Promise<void> {
-    this.listError = false;
     await this.restoreHosts();
     await Promise.all(this.hosts.filter((host: HostSummary): boolean => this.signal(host) === 'connected')
       .map(async (host: HostSummary): Promise<void> => {
         const client = this.clients.get(host.id);
         if (client === undefined) return;
-        try { await client.call(client.wire.listSessions()); }
-        catch { this.listError = true; }
+        await this.loadHostList(host.id, client);
     }));
+  }
+
+  private hostOnline(id: string): boolean {
+    return this.hosts.some((host: HostSummary): boolean => host.id === id && this.signal(host) === 'connected');
+  }
+
+  private async loadHostList(id: string, client: HostSessions): Promise<void> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const request = client.wire.listSessions();
+      this.listRequests.set(id, request.id);
+      try {
+        await client.call(request);
+      } catch {
+        if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
+        this.listRequests.delete(id);
+        if (!this.hostOnline(id)) return; // The next welcome will fetch the missing list.
+        if (attempt === 0) continue;
+        if (!this.failedListHosts.includes(id)) this.failedListHosts = this.failedListHosts.concat(id);
+        return;
+      }
+      if (this.clients.get(id) !== client || this.listRequests.get(id) !== request.id) return;
+      this.listRequests.set(id, 0);
+      if (this.failedListHosts.includes(id)) this.failedListHosts = this.failedListHosts.filter(host => host !== id);
+      return;
+    }
   }
 
   openPairingSheet(): void {
@@ -1037,6 +1088,7 @@ export class AppStore {
   }
 
   closePairingSheet(): void {
+    this.pairingGeneration++;
     const link = this.pendingPair;
     this.pendingPair = null;
     link?.disconnect();
@@ -1054,29 +1106,34 @@ export class AppStore {
     }
     this.closePairingSheet();
     this.pairing = { active: true, kind: 'account', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+    const generation = this.pairingGeneration;
     const target: AccountHost = computer.state.host;
     let pairing: AccountPairing;
     try {
       const key = await deviceKey();
+      if (generation !== this.pairingGeneration) return;
       const model = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
       pairing = new AccountPairing(target, key, () => buildHarmonyHello(
-        '0.0.1', deviceInfo.osFullName || 'HarmonyOS',
+        '0.1.1', deviceInfo.osFullName || 'HarmonyOS',
         { name: this.chosenDeviceName || model, model },
         accountSession.state.reading?.account.id,
       ), async () => {
         const dialer = new HarmonyTransportDialer();
-        dialer.pinOf = (origin: string): string | null => relayRegions.pinOf(origin);
+        dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
         return dialAccountHost(target, dialer, {
           getRelayToken: async (refused: string): Promise<string | null> =>
             (await accountSession.relayToken(refused))?.token ?? null,
+          getMainRelayToken: (refused: string): Promise<string | null> =>
+            relayRegions.mainCredential(refused),
         });
       }, (step: AccountPairingStep): void => {
         if (this.pendingAccountPair !== pairing) {
           return;
         }
-        this.accountPairingStep(pairing, step);
+        this.accountPairingStep(pairing, step, key.privateKey, generation);
       });
     } catch {
+      if (generation !== this.pairingGeneration) return;
       this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: 'unreachable' };
       return;
     }
@@ -1084,7 +1141,8 @@ export class AppStore {
     void pairing.run();
   }
 
-  private accountPairingStep(pairing: AccountPairing, step: AccountPairingStep): void {
+  private accountPairingStep(pairing: AccountPairing, step: AccountPairingStep,
+    privateKey: Uint8Array, generation: number): void {
     switch (step.kind) {
       case 'connecting':
         this.pairing = { active: true, kind: 'account', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
@@ -1092,7 +1150,7 @@ export class AppStore {
       case 'compare':
         this.pairing = {
           active: true, kind: 'account', step: 'verifying', verificationCode: step.code, errorMessage: '',
-          failure: '',
+          failure: '', matched: step.matched,
         };
         break;
       case 'failed':
@@ -1105,21 +1163,23 @@ export class AppStore {
         break;
       case 'added':
         this.pendingAccountPair = null;
-        void this.finishAccountPairing(step.host);
+        void this.finishAccountPairing(step.host, privateKey, generation);
         break;
     }
   }
 
-  private async finishAccountPairing(host: PairedHost): Promise<void> {
+  private async finishAccountPairing(host: PairedHost, privateKey: Uint8Array, generation: number): Promise<void> {
+    const hostGeneration = this.hostGeneration;
     try {
-      const key = await deviceKey();
-      await LiveHost.savePairedHost(host, key.privateKey);
+      await LiveHost.savePairedHost(host, privateKey);
     } catch {
+      if (generation !== this.pairingGeneration) return;
       this.pairing = {
         active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: 'void',
       };
       return;
     }
+    if (hostGeneration !== this.hostGeneration) return;
     const existing = this.connections.get(host.id);
     this.connections.delete(host.id);
     existing?.disconnect();
@@ -1129,14 +1189,16 @@ export class AppStore {
     this.showHost(host, 'connecting');
     await this.reconnect(host.id);
     this.finishOnboarding();
-    this.closePairingSheet();
+    if (generation === this.pairingGeneration) this.closePairingSheet();
     void this.refreshDevices();
   }
 
   /** The computers of the account, refreshed with this device's paired hosts for the merge. */
   async refreshDevices(): Promise<void> {
     const known: KnownHostRef[] = [];
+    const relays: HostRelay[] = [];
     for (const host of this.savedHosts.values()) {
+      if (host.relay !== undefined) relays.push(host.relay);
       const ref: KnownHostRef = {
         id: host.id, publicKey: host.hostKey, name: host.name, platform: host.platform,
       };
@@ -1145,6 +1207,7 @@ export class AppStore {
       }
       known.push(ref);
     }
+    void relayRegions.registerOwnRelays(relays);
     await refreshAccountComputers(known);
   }
 
@@ -1207,11 +1270,17 @@ export class AppStore {
       onReceive: (raw: string): void => {
         if (this.connections.get(id) !== link) return;
         const value = JSON.parse(raw) as Record<string, Object>;
+        if (value['type'] === 'relay.own') {
+          const relayHostId = this.savedHosts.get(id)?.relay?.id;
+          if (relayHostId !== undefined) void relayRegions.adoptHostOwn(relayHostId, value);
+          return;
+        }
         if (value['type'] === 'relay.regions') {
           const relayHostId = this.savedHosts.get(id)?.relay?.id;
           if (relayHostId !== undefined) {
             void relayRegions.adoptHostRegions(relayHostId, value).then((): void => {
               if (this.connections.get(id) === link) {
+                link.relayRegionsChanged();
                 void this.syncRelayPrefer(id);
               }
             });
@@ -1241,6 +1310,7 @@ export class AppStore {
         const host = this.savedHosts.get(id);
         if (host === undefined) return;
         this.showHost(host, signal, reason);
+        if (signal === 'unreachable' || signal === 'offline') relayRegions.failed();
         if (this.activeSessionId?.startsWith(id + '/')) this.threadError = null;
       },
       onConnected: (host: PairedHost, resumed: boolean, deviceId: string): void => {
@@ -1253,22 +1323,26 @@ export class AppStore {
       },
     };
     const link: LiveHost = new LiveHost({
-      appVersion: '0.0.1', osVersion: deviceInfo.osFullName || 'HarmonyOS',
+      appVersion: '0.1.1', osVersion: deviceInfo.osFullName || 'HarmonyOS',
       device: { name: this.chosenDeviceName || model, model },
       account: accountSession.state.reading?.account.id,
+      getAccount: (): string | undefined => accountSession.state.status === 'signedIn'
+        ? accountSession.state.reading?.account.id : undefined,
       features: [RELAY_REGIONS_FEATURE],
       getRelayToken: async (refused?: string): Promise<string | null> =>
         (await accountSession.relayToken(refused ?? ''))?.token ?? null,
+      getMainRelayToken: (refused?: string): Promise<string | null> =>
+        relayRegions.mainCredential(refused ?? ''),
+      getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
       resolveRelayEndpoints: (relay) => {
-        const endpoints = relayRegions.resolveEndpoints(relay, accountSession.state.status === 'signedIn');
-        // A computer's own relay is not an official one: it keeps working with the official
-        // relay off and without an account, in the position it always had.
-        if (relay.own !== undefined && relay.own.pin === undefined && !endpoints.includes(relay.own.url)) {
-          endpoints.unshift(relay.own.url);
-        }
-        return endpoints;
+        const own = ownRelayEndpoint(relay, RELAY_URL);
+        return accountSession.state.status === 'signedIn'
+          ? relayRegions.resolveEndpoints(relay) : own === null ? [] : [own.url];
       },
-      onRelayDrain: (origin: string): void => relayRegions.noteDrain(origin),
+      onRelayDrain: (origin: string): void => {
+        relayRegions.noteDrain(origin);
+        if (this.connections.get(id) === link) link.relayDrained(origin);
+      },
     }, callbacks);
     link.setForeground(this.foreground);
     link.networkChanged(this.cellularOnly);
@@ -1278,9 +1352,11 @@ export class AppStore {
   private connected(host: PairedHost, resumed: boolean, deviceId: string): void {
     const client = this.clients.get(host.id);
     if (client === undefined) return;
+    const wasOnline = this.hostOnline(host.id);
     this.savedHosts.set(host.id, host);
     client.wire.identify(host.name, deviceId, resumed);
     this.showHost(host, 'connected');
+    this.preferSent.delete(host.id);
     void this.syncRelayPrefer(host.id);
     void this.refreshDevices();
     this.releaseAttachments(host.id);
@@ -1297,10 +1373,7 @@ export class AppStore {
         this.scheduleHeld(active);
       }
     }
-    if (resumed) return;
-    void client.call(client.wire.listSessions()).catch(() => {
-      if (this.clients.get(host.id) === client) { this.listError = true; }
-    });
+    if (!resumed || (!wasOnline && !this.listRequests.has(host.id))) void this.loadHostList(host.id, client);
   }
 
   // The host's sessions as this device saved them while it was connected, shown until the live
@@ -1316,7 +1389,19 @@ export class AppStore {
     const generation = this.hostGeneration;
     // Region or timing changes resend `relay.prefer` to every connected host.
     if (relayRegions.onStateChange === null) {
+      let relayOn = relayRegions.relayOn;
+      let preference = relayPreferenceRaw(relayRegions.preferring);
       relayRegions.onStateChange = (): void => {
+        const nextPreference = relayPreferenceRaw(relayRegions.preferring);
+        const preferenceChanged = nextPreference !== preference;
+        preference = nextPreference;
+        if (relayOn !== relayRegions.relayOn) {
+          relayOn = relayRegions.relayOn;
+          for (const link of this.connections.values()) link.relayChanged();
+          void this.refreshDevices();
+        } else if (preferenceChanged) {
+          for (const link of this.connections.values()) link.relayChanged();
+        }
         for (const id of Array.from(this.connections.keys())) {
           void this.syncRelayPrefer(id);
         }
@@ -1325,6 +1410,7 @@ export class AppStore {
     try {
       const hosts = await LiveHost.loadPairedHosts();
       if (generation !== this.hostGeneration) { return; }
+      this.hostStorageError = false;
       for (const host of hosts) {
         if (this.connections.has(host.id)) { continue; }
         this.savedHosts.set(host.id, host);
@@ -1332,7 +1418,7 @@ export class AppStore {
         this.restoreCachedLists(host.id);
         void this.reconnect(host.id);
       }
-    } catch { this.listError = true; }
+    } catch { if (generation === this.hostGeneration) this.hostStorageError = true; }
   }
 
   async reconnect(id: string): Promise<void> {
@@ -1407,10 +1493,12 @@ export class AppStore {
 
   async removeHost(hostId: string): Promise<void> {
     try { await LiveHost.forgetHost(hostId); } catch {
-      this.listError = true;
+      this.hostStorageError = true;
       return;
     }
     this.deviceCache?.remove(hostId);
+    this.listRequests.delete(hostId);
+    this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     const link = this.connections.get(hostId);
     this.connections.delete(hostId);
@@ -1429,5 +1517,6 @@ export class AppStore {
     if (this.selectedHostId === hostId) {
       this.selectedHostId = null;
     }
+    void this.refreshDevices();
   }
 }

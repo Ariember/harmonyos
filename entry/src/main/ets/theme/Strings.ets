@@ -163,7 +163,8 @@ export interface KettuStrings {
   ovEmptyTitle: string;
   ovEmptyBody: string;
   ovMore: string;
-  sessionActionFailed: string;
+  sessionListFailed: string;
+  hostStorageFailed: string;
   youTitle: string;
   youSignInTitle: string;
   youSignInBody: string;
@@ -263,6 +264,10 @@ export interface KettuStrings {
   connTesting: string;
   connAutomatic: string;
   connAutomaticNote: string;
+  connAutomaticOwnNote: string;
+  connOwnRelay: string;
+  connOfficialOffOwnNote: string;
+  connNeedsAccountOwnFooter: string;
   connInUse: string;
   connStandby: string;
   connEachComputer: string;
@@ -459,7 +464,8 @@ const EN_STRINGS: KettuStrings = {
   ovEmptyTitle: 'Nothing active across your computers',
   ovEmptyBody: 'Sessions and workflow tasks appear here as they run or finish.',
   ovMore: 'More',
-  sessionActionFailed: 'The computer could not complete the request.',
+  sessionListFailed: 'Could not load the session list.',
+  hostStorageFailed: 'Could not access saved computers.',
   youTitle: 'You',
   youSignInTitle: 'Sign in to Kettu',
   youSignInBody: 'Sign in to connect to your paired computers through Kettu’s relay.',
@@ -555,6 +561,10 @@ const EN_STRINGS: KettuStrings = {
   connTesting: 'Testing…',
   connAutomatic: 'Automatic',
   connAutomaticNote: 'Picks the fastest available path',
+  connAutomaticOwnNote: 'Fastest across official and own relays',
+  connOwnRelay: 'Own relay',
+  connOfficialOffOwnNote: 'Off: only local network, VPN, or your own relay',
+  connNeedsAccountOwnFooter: 'The official Kettu relay needs a Kettu account. Computers on your own relay still connect without one.',
   connInUse: 'In use',
   connStandby: 'Standing by',
   connEachComputer: 'Each computer now',
@@ -750,7 +760,8 @@ const ZH_STRINGS: KettuStrings = {
   ovEmptyTitle: '你的所有电脑目前均无活跃任务',
   ovEmptyBody: '运行中或已完成的会话和工作流任务会显示在这里。',
   ovMore: '更多',
-  sessionActionFailed: '电脑未能完成请求。',
+  sessionListFailed: '未能加载会话列表。',
+  hostStorageFailed: '无法访问已保存的电脑。',
   youTitle: '你',
   youSignInTitle: '登录 Kettu 账号',
   youSignInBody: '登录后可通过 Kettu 中继连接已配对的电脑。',
@@ -846,6 +857,10 @@ const ZH_STRINGS: KettuStrings = {
   connTesting: '测速中…',
   connAutomatic: '自动',
   connAutomaticNote: '自动选择最快的可用路径',
+  connAutomaticOwnNote: '自动选择官方和自建中继中最快的路径',
+  connOwnRelay: '自建中继',
+  connOfficialOffOwnNote: '已关闭：仅局域网、VPN 或自建中继',
+  connNeedsAccountOwnFooter: '官方 Kettu 中继需要 Kettu 账号。使用自建中继的电脑无需登录也能连接。',
   connInUse: '使用中',
   connStandby: '待机',
   connEachComputer: '每台电脑',

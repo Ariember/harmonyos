@@ -8,7 +8,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { registerHarmonyCrypto } from '@kettu/kit';
-import { accountSession, initializeAccount } from '../state/AccountState';
+import { accountSession, initializeAccount, refreshAccount } from '../state/AccountState';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs } from '../state/AppearancePrefs';
@@ -30,10 +30,10 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     registerHarmonyCrypto();
-    initializeAccount(this.context.filesDir);
     initializeDeviceCache(this.context.cacheDir);
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
+    initializeAccount(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     this.completeSignInFrom(want);
@@ -48,21 +48,18 @@ export default class EntryAbility extends UIAbility {
     this.capturePairingUri(want);
   }
 
-  // A launch or reopen may carry the sign-in callback. The log shows the URI's shape —
-  // never its query, which holds the one-time authorization code — so a missed or
-  // rewritten deep link is visible in hilog rather than failing silently.
+  // Incoming links can contain credentials in any URI component.
   private completeSignInFrom(want: Want): void {
     const uri = want.uri ?? '';
     void accountSession.completeSignIn(uri).then((handled: boolean): void => {
-      hilog.info(0x0000, 'Kettu', 'sign-in callback uri=%{public}s len %{public}d handled %{public}s',
-        uri.length === 0 ? '(empty)' : uri.split('?')[0], uri.length, handled ? 'yes' : 'no');
+      hilog.info(0x0000, 'Kettu', 'sign-in callback handled %{public}s', handled ? 'yes' : 'no');
     });
   }
 
   onForeground(): void {
     this.syncNetwork();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
-    void accountSession.check();
+    void refreshAccount();
     relayRegions.setForeground(true);
   }
 

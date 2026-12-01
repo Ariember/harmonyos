@@ -136,7 +136,7 @@ async function liveHostFixture({ pairing = true, route = 'direct', rejectHello =
       if (route !== 'direct') throw new Error('LAN unavailable');
       return transport;
     },
-    async dialRelay(url, id, token) { tokens.push({ url, id, token }); return transport; },
+    async dialRelay(url, id, token, onDrain, expectedPin) { tokens.push({ url, id, token, expectedPin }); return transport; },
   };
   const connection = new HostConnection(dialer, {
     appVersion: '1.0.0', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'test' },
@@ -235,13 +235,25 @@ test('EncryptedChannel reports asynchronous transport write failure to the sende
   assert.deepEqual(ends, [failure]);
 });
 
-test('pinned relays fail closed and malformed welcomes cannot create a paired host', async () => {
+test('v3 pairing passes its explicit relay pin without requesting an account token', async t => {
   const fixture = await liveHostFixture({ route: 'relay' });
+  t.after(() => fixture.connection.disconnect());
   fixture.payload.addresses = [];
+  fixture.payload.version = 3;
+  fixture.payload.relay.urls = ['https://192.0.2.10:7443'];
   fixture.payload.relay.pin = encodeBase64Url(new Uint8Array(32));
-  await assert.rejects(fixture.connection.pair(fixture.payload, fixture.deviceKey), /Certificate-pinned/);
-  assert.deepEqual(fixture.tokens, []);
+  const payload = parsePairingLink(pairingLink(fixture.payload));
+  const pairing = fixture.connection.pair(payload, fixture.deviceKey);
+  await fixture.verified;
+  fixture.connection.confirmPairing(true);
+  const host = await pairing;
+  assert.equal(host.route, 'relay');
+  assert.equal(fixture.tokens[0].expectedPin, payload.relay.pin);
+  assert.equal(fixture.tokens[0].token, null);
   assert.equal(fixture.tokenCalls(), 0);
+});
+
+test('malformed welcomes cannot create a paired host', () => {
   for (const welcome of [null, {}, { type: 'welcome', protocol: 99 },
     { type: 'welcome', protocol: 4, host: { name: '', platform: 'linux', version: '1' } }]) {
     assert.throws(() => parseHostWelcome(welcome, {}), /Invalid host welcome/);

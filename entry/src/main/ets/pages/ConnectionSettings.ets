@@ -7,7 +7,7 @@ import {
 } from '@kettu/kit';
 import type { HostSummary } from '@kettu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
-import { relayRegions, RELAY_REGION_STATE_KEY, RelayRegionRow, RelayRegionSnapshot, emptyRelaySnapshot } from '../state/RelayRegionStore';
+import { relayRegions, relayRowsForDisplay, RELAY_REGION_STATE_KEY, RelayRegionRow, RelayRegionSnapshot, emptyRelaySnapshot } from '../state/RelayRegionStore';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
@@ -23,7 +23,7 @@ export struct ConnectionSettings {
   @Prop strings: KettuStrings;
 
   private regionName(row: RelayRegionRow): string {
-    if (row.origin === RELAY_URL && row.id === 'main') {
+    if (row.origin === RELAY_URL && row.state !== 'own') {
       return this.strings.connMainRelay;
     }
     return localizedRegionName(row.name, row.names, this.strings.language === 'zh-CN' ? 'zh-cn' : 'en');
@@ -44,7 +44,7 @@ export struct ConnectionSettings {
       return this.strings.connLan;
     }
     if (host.connection === 'relay') {
-      const rows = this.regions.rows;
+      const rows = this.regions.rows.concat(this.regions.ownRows);
       for (const row of rows) {
         if (row.origin === host.relayOrigin) {
           return `${this.strings.youRelay} · ${this.regionName(row)}`;
@@ -61,19 +61,28 @@ export struct ConnectionSettings {
   /** The relay summary of the settings entry row, a simplified RelayUse.title. */
   static summaryOf(account: AccountViewState, snapshot: RelayRegionSnapshot,
     hosts: HostSummary[], strings: KettuStrings): string {
-    if (account.status !== 'signedIn') {
-      return strings.youNeedsAccount;
-    }
-    if (!snapshot.relayOn) {
-      return strings.youOff;
-    }
     const relayed = hosts.some((host: HostSummary): boolean => host.connection === 'relay');
     if (relayed) {
       return strings.connStatusConnected;
     }
-    const unreachable = hosts.some((host: HostSummary): boolean => host.signal === 'unreachable');
+    const unreachable = hosts.some((host: HostSummary): boolean => {
+      if (host.connection !== 'offline' || host.signal !== 'unreachable') {
+        return false;
+      }
+      const relay = relayRegions.hostRelayStatus(host.id);
+      return relay !== null && (relay.ownOrigin !== null ||
+        (relay.usesOfficial && account.status === 'signedIn' && snapshot.relayOn));
+    });
     if (unreachable) {
       return strings.connStatusUnreachable;
+    }
+    if (snapshot.ownRows.length === 0) {
+      if (account.status !== 'signedIn') {
+        return strings.youNeedsAccount;
+      }
+      if (!snapshot.relayOn) {
+        return strings.youOff;
+      }
     }
     return strings.connStatusStandby;
   }
@@ -94,7 +103,8 @@ export struct ConnectionSettings {
                 .fontColor(this.palette.ink)
                 .maxLines(1);
               Text(this.account.status === 'signedIn' ?
-                (this.regions.relayOn ? this.strings.connOfficialOnNote : this.strings.connOfficialOffNote) :
+                (this.regions.relayOn ? this.strings.connOfficialOnNote : this.regions.ownRows.length > 0 ?
+                  this.strings.connOfficialOffOwnNote : this.strings.connOfficialOffNote) :
                 this.strings.connOfficialOnNote)
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.palette.ink3)
@@ -119,7 +129,7 @@ export struct ConnectionSettings {
         }
         .groupCard();
         if (this.account.status !== 'signedIn') {
-          Text(this.strings.connNeedsAccountFooter)
+          Text(this.regions.ownRows.length > 0 ? this.strings.connNeedsAccountOwnFooter : this.strings.connNeedsAccountFooter)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .lineHeight(scaledFont(17, this.store.textSizeIndex))
             .fontColor(this.palette.faint)
@@ -131,7 +141,7 @@ export struct ConnectionSettings {
       .width('100%');
 
       // Relay nodes: automatic first, regions ranked in use order then by round trip.
-      if (this.account.status === 'signedIn' && this.regions.relayOn) {
+      if ((this.account.status === 'signedIn' && this.regions.relayOn) || this.regions.ownRows.length > 0) {
         Column() {
           Row() {
             Text(this.strings.connRelayNodes)
@@ -150,6 +160,9 @@ export struct ConnectionSettings {
                 .fontColor(this.regions.measuring ? this.palette.disabled : this.palette.control);
             }
             .padding({ left: 10, right: 6, top: 4, bottom: 4 })
+            .enabled(!this.regions.measuring)
+            .accessibilityGroup(true)
+            .accessibilityText(this.regions.measuring ? this.strings.connTesting : this.strings.connTestSpeeds)
             .onClick(() => {
               if (!this.regions.measuring) {
                 void relayRegions.measureAll();
@@ -161,9 +174,15 @@ export struct ConnectionSettings {
 
           Column() {
             this.AutomaticRow();
-            ForEach(this.sortedRows(), (row: RelayRegionRow) => {
+            ForEach(this.sortedOwnRows(this.regions.ownRows), (row: RelayRegionRow) => {
               this.RegionRow(row);
-            }, (row: RelayRegionRow) => row.id);
+            }, (row: RelayRegionRow) => this.rowKey(row));
+            if (this.account.status === 'signedIn' && this.regions.relayOn) {
+              ForEach(relayRowsForDisplay(this.regions.rows, this.inUseOrigins().filter((origin: string): boolean =>
+                !this.regions.ownRows.some((row: RelayRegionRow): boolean => row.origin === origin))), (row: RelayRegionRow) => {
+                this.RegionRow(row);
+              }, (row: RelayRegionRow) => this.rowKey(row));
+            }
           }
           .groupCard();
         }
@@ -202,7 +221,7 @@ export struct ConnectionSettings {
               }
               .width('100%')
               .padding({ left: 14, right: 14, top: 13, bottom: 13 });
-            }, (host: HostSummary) => host.id + '/' + host.connection);
+            }, (host: HostSummary) => this.hostKey(host));
           }
           .groupCard();
           Text(this.strings.connMoveNote)
@@ -244,25 +263,24 @@ export struct ConnectionSettings {
     .width('100%');
   }
 
-  private sortedRows(): RelayRegionRow[] {
-    const used = this.inUseOrigins();
-    return this.regions.rows.slice().sort((a: RelayRegionRow, b: RelayRegionRow): number => {
-      const aUsed = used.includes(a.origin);
-      const bUsed = used.includes(b.origin);
-      if (aUsed !== bUsed) {
-        return aUsed ? -1 : 1;
-      }
-      if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) {
-        return a.rtt - b.rtt;
-      }
-      if (a.rtt !== null && b.rtt === null) {
-        return -1;
-      }
-      if (a.rtt === null && b.rtt !== null) {
-        return 1;
-      }
-      return 0;
-    });
+  private rowPreference(row: RelayRegionRow): string {
+    return row.state === 'own' ? `own:${row.origin}` : `official:${row.origin === RELAY_URL ? 'main' : row.id}`;
+  }
+
+  private rowKey(row: RelayRegionRow): string {
+    // ArkUI V1 keeps the ordinary-object builder closure until its ForEach key changes.
+    return JSON.stringify([row, this.regions.preference, this.nodeState(row), this.strings.language]);
+  }
+
+  private hostKey(host: HostSummary): string {
+    return JSON.stringify([host.id, host.name, host.connection, host.signal,
+      host.relayOrigin, this.reachLabel(host), this.strings.language]);
+  }
+
+  private sortedOwnRows(rows: RelayRegionRow[]): RelayRegionRow[] {
+    const states: string[] = ['inUse', 'unreachable', 'standby'];
+    return rows.slice().sort((a: RelayRegionRow, b: RelayRegionRow): number =>
+      states.indexOf(this.nodeState(a)) - states.indexOf(this.nodeState(b)) || a.origin.localeCompare(b.origin));
   }
 
   @Builder
@@ -276,7 +294,8 @@ export struct ConnectionSettings {
           .fontSize(scaledFont(16, this.store.textSizeIndex))
           .fontColor(this.palette.ink)
           .maxLines(1);
-        Text(this.strings.connAutomaticNote)
+        Text(this.regions.ownRows.length > 0 && this.account.status === 'signedIn' && this.regions.relayOn ?
+          this.strings.connAutomaticOwnNote : this.strings.connAutomaticNote)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontColor(this.palette.ink3)
           .maxLines(1);
@@ -294,19 +313,25 @@ export struct ConnectionSettings {
   @Builder
   private RegionRow(row: RelayRegionRow) {
     Row({ space: 12 }) {
-      this.Radio(`official:${row.id}`);
+      this.Radio(this.rowPreference(row));
       Text(this.regionName(row))
         .fontSize(scaledFont(16, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1);
+      if (row.state === 'own') {
+        Text(this.strings.connOwnRelay)
+          .fontSize(scaledFont(11, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3);
+      }
       Row({ space: 6 }) {
         Column()
           .width(8)
           .height(8)
           .borderRadius(4)
-          .backgroundColor(this.inUseOrigins().includes(row.origin) ? this.palette.online : this.palette.faint);
+          .backgroundColor(this.nodeState(row) === 'inUse' ? this.palette.online :
+            this.nodeState(row) === 'unreachable' ? this.palette.danger : this.palette.faint);
         Text(this.nodeStateLabel(row))
           .fontSize(scaledFont(14, this.store.textSizeIndex))
           .fontColor(this.palette.ink2)
@@ -315,14 +340,32 @@ export struct ConnectionSettings {
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+    .accessibilityGroup(true)
+    .accessibilityText(`${this.regionName(row)} · ${this.nodeStateLabel(row)}`)
     .onClick(() => {
-      relayRegions.setPreference({ kind: 'official', id: row.id });
+      relayRegions.setPreference(row.state === 'own' ? { kind: 'own', origin: row.origin } :
+        { kind: 'official', id: row.origin === RELAY_URL ? 'main' : row.id });
     });
   }
 
+  private nodeState(row: RelayRegionRow): string {
+    if (this.inUseOrigins().includes(row.origin)) {
+      return 'inUse';
+    }
+    if (row.state === 'own' && this.store.hosts.some((host: HostSummary): boolean =>
+      host.connection === 'offline' && host.signal === 'unreachable' &&
+      relayRegions.hostRelayStatus(host.id)?.ownOrigin === row.origin)) {
+      return 'unreachable';
+    }
+    return 'standby';
+  }
+
   private nodeStateLabel(row: RelayRegionRow): string {
-    const inUse = this.inUseOrigins().includes(row.origin);
-    const base = inUse ? this.strings.connInUse : this.strings.connStandby;
+    const state = this.nodeState(row);
+    if (state === 'unreachable') {
+      return this.strings.connStatusUnreachable;
+    }
+    const base = state === 'inUse' ? this.strings.connInUse : this.strings.connStandby;
     return row.rtt !== null ? `${base} · ${row.rtt} ms` : base;
   }
 

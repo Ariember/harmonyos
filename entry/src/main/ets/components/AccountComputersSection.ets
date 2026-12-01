@@ -32,16 +32,25 @@ export struct AccountComputersSection {
 
   build() {
     Column() {
-      // Only rows this device can act on or learn from: never-connect rows are hidden, and
-      // the whole section stays out when nothing but added computers is listed.
       if (this.account.status === 'signedIn' &&
-        this.devices.computers.some((row: AccountComputer): boolean => row.state.kind !== 'added')) {
+        (this.devices.status === 'loading' || this.devices.status === 'unavailable' ||
+          this.devices.computers.some((row: AccountComputer): boolean => row.state.kind !== 'added'))) {
         Column({ space: 8 }) {
           Text(this.strings.acctDevicesTitle)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
             .width('100%');
+
+          if (this.devices.status === 'loading') {
+            LoadingProgress().width(28).height(28);
+          } else if (this.devices.status === 'unavailable') {
+            Text(this.strings.acctUnreachable)
+              .fontSize(scaledFont(13, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2);
+            Button(this.strings.retry)
+              .onClick(() => { void this.store.refreshDevices(); });
+          }
 
           Column() {
             ForEach(this.devices.computers, (computer: AccountComputer) => {
@@ -68,7 +77,7 @@ export struct AccountComputersSection {
                   .layoutWeight(1);
 
                   if (computer.state.kind === 'connect') {
-                    Text(this.strings.acctConnect)
+                    Button(this.strings.acctConnect)
                       .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.primaryInk)

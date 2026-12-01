@@ -1,0 +1,661 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, HostClosedError, HostConnection, HostLink, NoiseHandshake, RELAY_URL } from '../main/ets/index.ts';
+import { PathTimes } from '../main/ets/protocol/PathTimes.ts';
+
+async function until(predicate) {
+  for (let i = 0; i < 2000; i++) {
+    if (predicate()) return;
+    await delay(1);
+  }
+  assert.fail('Path state did not settle');
+}
+
+function gate() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+// An in-memory Noise host with server.ts's one active connection, one standby and counted outbox.
+async function fixture(t, config = {}) {
+  const crypto = currentCryptoPrimitives();
+  const hostKey = await crypto.generateX25519KeyPair();
+  const key = await crypto.generateX25519KeyPair();
+  const f = {
+    rounds: [], connected: [], received: [], states: [], read: [], outbox: [], lastRequest: 0,
+    current: null, standby: null, preferred: null, available: [RELAY_URL], direct: false,
+    protocol: 4, features: ['standby', 'bytes'], handshakeDelay: {}, dials: [], denied: [], ...config,
+  };
+  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [RELAY_URL, 'https://hk.relay.kettu.sh'] };
+  const address = { host: '192.168.1.2', port: 1234 };
+  async function dial(path, onDrain) {
+    const handshake = await NoiseHandshake.create({ role: 'responder', pattern: 'IK', staticKey: hostKey });
+    const round = { path, messages: [], requests: [], closed: false };
+    f.rounds.push(round);
+    round.drain = () => onDrain?.(path);
+    let frameHandler;
+    let closeHandler;
+    let channel;
+    round.send = value => channel.send({ kind: 'json', value });
+    round.close = () => {
+      round.closed = true;
+      if (f.current === round) f.current = null;
+      if (f.standby === round) f.standby = null;
+    };
+    round.drop = () => { round.close(); closeHandler(1006); };
+    async function welcome(resume) {
+      await round.send({ type: 'welcome', protocol: f.protocol, features: f.features,
+        host: { name: 'Desktop', platform: 'linux', version: '1' }, device: { id: 'phone' },
+        addresses: [address], relay,
+        ...(f.protocol >= 2 ? { resume: 'session' } : {}),
+        ...(resume ? { resumed: { request: f.lastRequest } } : {}),
+      });
+      for (const value of f.outbox.slice(resume?.received ?? f.outbox.length)) await round.send(value);
+    }
+    async function handle(message) {
+      round.messages.push(message);
+      if (f.onMessage) await f.onMessage(round, message);
+      if (round.closed) throw new Error('Transport closed');
+      if (message.type === 'hello') {
+        round.hello = message;
+        if (f.beforeHello) await f.beforeHello(round, message);
+        if (round.closed) throw new Error('Transport closed');
+        if (message.standby === 'join') {
+          assert.equal(message.resume?.token, 'session');
+          f.standby?.drop();
+          f.standby = round;
+          await round.send({ type: 'standby' });
+          return;
+        }
+        const previous = f.current;
+        f.current = round;
+        if (previous && previous !== round) {
+          if (message.standby === 'keep') {
+            f.standby?.drop();
+            f.standby = previous;
+            await previous.send({ type: 'standby' });
+          } else previous.drop();
+        }
+        if (f.beforeWelcome) await f.beforeWelcome(round, message);
+        await welcome(message.resume);
+      } else if (message.type === 'standby.promote') {
+        if (f.current !== round) f.current?.drop();
+        f.current = round;
+        if (f.standby === round) f.standby = null;
+        await welcome({ received: message.received });
+      } else if (message.type === 'ping') {
+        await round.send({ type: 'pong' });
+      } else if (message.type === 'request') {
+        round.requests.push(message);
+        if (f.current === round && !f.skipRequest?.(round, message)) {
+          f.lastRequest = message.id;
+          f.read.push(message);
+        }
+      }
+    }
+    return {
+      onFrame(handler) { frameHandler = handler; },
+      onClose(handler) { closeHandler = handler; },
+      close: round.close,
+      async send(frame) {
+        if (round.closed) throw new Error('Transport closed');
+        if (!handshake.finished) {
+          await handshake.readMessage(frame);
+          const reply = await handshake.writeMessage();
+          channel = new EncryptedChannel(await handshake.split(), {
+            write(bytes) { frameHandler(bytes); },
+            message(message) { if (message.kind === 'json') round.incoming.push(message.value); },
+            end(error) { throw error; },
+          });
+          round.incoming = [];
+          if (f.handshakeDelay[path]) await delay(f.handshakeDelay[path]);
+          frameHandler(reply);
+          return;
+        }
+        await channel.receive(frame);
+        while (round.incoming.length) await handle(round.incoming.shift());
+      },
+    };
+  }
+  f.publish = async value => {
+    f.outbox.push(value);
+    if (f.current) await f.current.send(value);
+  };
+  const dialer = {
+    dialDirect: (host, port) => {
+      f.dials.push({ host, port });
+      return f.direct ? dial('direct') : Promise.reject(new Error('No LAN route'));
+    },
+    dialRelay: async (origin, _id, _token, onDrain) => {
+      f.dials.push({ origin });
+      if (f.beforeRelayDial) await f.beforeRelayDial(origin);
+      return f.available.includes(origin) && !f.denied.includes(origin) ? dial(origin, onDrain) : Promise.reject(new Error('No relay route'));
+    },
+  };
+  const link = new HostLink(dialer, {
+    appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+    resolveRelayEndpoints: () => f.available,
+    hasRelayPreference: () => f.preferred !== null,
+    matchesRelayPreference: origin => origin === f.preferred,
+    onRelayDrain: origin => {
+      f.available = f.available.filter(item => item !== origin).concat(f.available.includes(origin) ? [origin] : []);
+      link.relayDrained(origin);
+    },
+  }, {
+    onState: state => f.states.push(state),
+    onConnected: (host, resumed) => f.connected.push({ host, resumed }),
+    onReceive: raw => f.received.push(JSON.parse(raw)),
+  });
+  f.link = link;
+  f.request = (id, method = 'sessions.prompt') => link.send(JSON.stringify({ type: 'request', id, method, params: {} }));
+  t.after(() => link.close());
+  const id = encodeBase64Url(hostKey.publicKey);
+  link.start({ id, hostKey: id, name: 'Desktop', platform: 'linux', version: '1', route: 'relay',
+    addresses: f.direct ? [address] : [], relay }, key);
+  await until(() => f.connected.length === 1);
+  return f;
+}
+
+test('manual relay changes hold new requests and replay each late event once', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const pending = f.request(41);
+  await until(() => f.read.length === 1);
+  const greeting = gate();
+  f.beforeHello = async round => { if (round !== old) await greeting.promise; };
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await f.publish({ type: 'response', id: 1, result: 'done' });
+  const queued = f.request(42);
+  await delay(15);
+  assert.equal(f.received.length, 0);
+  assert.equal(f.read.length, 1);
+  greeting.resolve();
+  await until(() => f.connected.length === 2 && f.read.length === 2);
+  await pending;
+  assert.equal(f.current.path, f.preferred);
+  assert.equal(old.closed, true);
+  assert.deepEqual(f.current.hello.resume, { token: 'session', received: 0 });
+  assert.deepEqual(f.current.requests.map(request => request.id), [2]);
+  assert.equal(f.received.filter(message => message.type === 'event').length, 1);
+  await f.publish({ type: 'response', id: 2, result: null });
+  await queued;
+  assert.deepEqual(f.received.filter(message => message.type === 'response').map(message => message.id), [41, 42]);
+});
+
+test('network recovery moves to faster LAN, keeps the relay and promotes it without redial', async t => {
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 100 } });
+  const relay = f.current;
+  f.direct = true;
+  const pending = f.request(8);
+  await until(() => f.read.length === 1);
+  f.link.networkChanged(false);
+  await until(() => f.connected.length === 2 && f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
+  assert.equal(f.current.hello.standby, 'keep');
+  assert.equal(relay.closed, false);
+  assert.equal(f.read.length, 1);
+  const direct = f.current;
+  direct.drop();
+  await until(() => f.connected.length === 3);
+  assert.equal(f.current, relay);
+  assert.equal(f.rounds.length, 2);
+  assert.equal(relay.messages.some(message => message.type === 'standby.promote'), true);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+  assert.equal(f.read.length, 1);
+});
+
+test('an initially direct session joins a relay standby and resumes on it after loss', async t => {
+  const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
+  await until(() => f.link.standby?.isStandby);
+  assert.equal(f.current.path, 'direct');
+  const standby = f.standby;
+  assert.equal(standby.hello.standby, 'join');
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => f.received.length === 1);
+  f.current.drop();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current, standby);
+  assert.equal(standby.messages.find(message => message.type === 'standby.promote').received, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+  assert.equal(f.received.length, 2);
+});
+
+test('a host without resume keeps its healthy session when the relay preference changes', async t => {
+  const f = await fixture(t, { protocol: 1, features: [] });
+  const old = f.current;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  f.link.networkChanged(false);
+  await delay(40);
+  assert.equal(f.current, old);
+  assert.equal(f.rounds.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('path rankings use the median, direct margin, failure window and move threshold', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000000 });
+  const times = new PathTimes();
+  for (const ms of [90, 100, 110, 100, 1000]) times.sample('relay a', ms);
+  times.sample('direct b', 110);
+  assert.equal(times.rtt('relay a'), 100);
+  assert.ok(times.score('direct b') < times.score('relay a'));
+  assert.equal(times.shouldMove('relay a', 'direct b', false), false);
+  times.sample('relay c', 70);
+  assert.equal(times.shouldMove('relay a', 'relay c', false), true);
+  times.failed('relay c');
+  assert.equal(times.score('relay c'), 140);
+  t.mock.timers.tick(600001);
+  assert.equal(times.score('relay c'), 70);
+});
+
+test('failed welcome on a relay-to-direct move reclaims the old connection and replays its frozen cursor', async t => {
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 100 } });
+  const old = f.current;
+  const greeting = gate();
+  f.direct = true;
+  f.beforeHello = async round => { if (round.path === 'direct') await greeting.promise; };
+  f.beforeWelcome = async round => { if (round.path === 'direct') throw new Error('Lost welcome'); };
+  const pending = f.request(7);
+  await until(() => f.read.length === 1);
+  f.link.networkChanged(false);
+  await until(() => f.rounds.some(round => round.path === 'direct' && round.hello));
+  await f.publish({ type: 'response', id: 1, result: 'finished' });
+  const queued = f.request(8);
+  greeting.resolve();
+  await until(() => f.connected.length === 2 && f.read.length === 2);
+  assert.equal(f.current, old);
+  assert.equal(old.closed, false);
+  assert.equal(old.messages.filter(message => message.type === 'standby.promote').length, 1);
+  assert.equal(f.received.length, 1);
+  assert.equal(f.read.filter(message => message.id === 1).length, 1);
+  await pending;
+  await f.publish({ type: 'response', id: 2, result: null });
+  await queued;
+});
+
+test('a target closed just after welcome is never published as connected', async t => {
+  const original = HostConnection.prototype.connectPrepared;
+  t.after(() => { HostConnection.prototype.connectPrepared = original; });
+  HostConnection.prototype.connectPrepared = async function (options) {
+    const host = await original.call(this, options);
+    if (this.pathKey === 'relay https://hk.relay.kettu.sh') this.disconnect(new Error('Lost after welcome'));
+    return host;
+  };
+  const f = await fixture(t);
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.connected.some(item => item.host.lastRelay === f.preferred), false);
+  assert.equal(f.current.closed, false);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('a reclaimed connection closed just after welcome goes through reconnect before publication', async t => {
+  const original = HostConnection.prototype.promote;
+  t.after(() => { HostConnection.prototype.promote = original; });
+  HostConnection.prototype.promote = async function (...args) {
+    const host = await original.apply(this, args);
+    this.disconnect(new Error('Reclaim path lost'));
+    return host;
+  };
+  const f = await fixture(t, { handshakeDelay: { [RELAY_URL]: 100 } });
+  const old = f.current;
+  f.direct = true;
+  f.beforeWelcome = async round => {
+    if (round.path === 'direct') { f.direct = false; throw new Error('Lost welcome'); }
+  };
+  f.link.networkChanged(false);
+  await until(() => f.connected.length === 2);
+  assert.equal(old.closed, true);
+  assert.notEqual(f.current, old);
+  assert.equal(f.states.includes('reconnecting'), true);
+  assert.equal(f.current.closed, false);
+});
+
+test('address and relay messages validate and persist metadata used by the next connection', async t => {
+  const f = await fixture(t);
+  const nextAddress = { host: '192.168.2.9', port: 4321 };
+  const newRelay = { id: 'bbbbbbbbbbbbbbbbbbbbbbbbbb', urls: ['https://hk.relay.kettu.sh'] };
+  f.link.setForeground(false);
+  await f.publish({ type: 'addresses', addresses: [nextAddress, { host: 'bad/path', port: 80 }, { host: 'bad', port: 0 }] });
+  await f.publish({ type: 'relay', relay: newRelay });
+  await until(() => f.connected.length === 3);
+  assert.deepEqual(f.connected.at(-1).host.addresses, [nextAddress]);
+  assert.deepEqual(f.connected.at(-1).host.relay, newRelay);
+  assert.equal(f.connected.at(-1).host.lastRelay, undefined);
+  assert.equal(f.connected.slice(1).every(item => item.resumed), true);
+  await f.publish({ type: 'relay', relay: { id: 'invalid', urls: ['https://evil.example'] } });
+  await delay(10);
+  assert.equal(f.connected.length, 3);
+  assert.deepEqual(f.link.host.relay, newRelay);
+  f.available = [newRelay.urls[0]];
+  f.direct = true;
+  const before = f.dials.length;
+  f.current.drop();
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 4);
+  assert.equal(f.dials.slice(before).some(item => item.host === nextAddress.host && item.port === nextAddress.port), true);
+  assert.equal(f.dials.slice(before).some(item => item.host === '192.168.1.2'), false);
+});
+
+test('empty address updates retain a live forwarded address and relay null clears its routes', async t => {
+  const f = await fixture(t, { direct: true, available: [] });
+  f.link.setForeground(false);
+  await f.publish({ type: 'addresses', addresses: [] });
+  await f.publish({ type: 'relay', relay: null });
+  await until(() => f.connected.length === 3);
+  assert.deepEqual(f.link.host.addresses, [{ host: '192.168.1.2', port: 1234 }]);
+  assert.equal(f.link.host.relay, undefined);
+  assert.equal(f.link.host.lastRelay, undefined);
+});
+
+test('standby joining tries the next permitted relay after the first dial or hello fails', async t => {
+  for (const helloFails of [false, true]) {
+    const origins = [RELAY_URL, 'https://hk.relay.kettu.sh'];
+    const f = await fixture(t, { direct: true, available: origins,
+      denied: helloFails ? [] : [RELAY_URL], handshakeDelay: { [RELAY_URL]: 100 },
+      beforeHello: async (round, hello) => {
+        if (helloFails && round.path === RELAY_URL && hello.standby === 'join') throw new Error('Join refused');
+      },
+    });
+    await until(() => f.link.standby?.isStandby);
+    assert.equal(f.current.path, 'direct');
+    assert.equal(f.standby.path, origins[1]);
+    assert.equal(f.dials.some(item => item.origin === origins[0]), true);
+    f.link.close();
+  }
+});
+
+test('unread writes get fresh wire ids after a path move while read writes remain pending once', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  f.skipRequest = (round, message) => round === old && message.id === 2;
+  const one = f.request(51);
+  const two = f.request(52, 'sessions.queue');
+  await until(() => old.requests.length === 2);
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2 && f.current.requests.length === 1);
+  assert.deepEqual(f.current.requests.map(message => message.id), [3]);
+  assert.deepEqual(f.read.map(message => message.id), [1, 3]);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await f.publish({ type: 'response', id: 3, result: null });
+  await Promise.all([one, two]);
+  assert.deepEqual(f.received.map(message => message.id), [51, 52]);
+});
+
+test('a stalled candidate hello times out and reclaims the healthy path with queued requests', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const old = f.current;
+  const greeting = gate();
+  f.beforeHello = async round => { if (round !== old) await greeting.promise; };
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  t.mock.timers.tick(0);
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  const pending = f.request(1);
+  t.mock.timers.tick(10001);
+  await until(() => f.connected.length === 2 && f.read.length === 1);
+  assert.equal(f.current, old);
+  assert.equal(old.closed, false);
+  assert.equal(f.rounds[1].closed, true);
+  greeting.resolve();
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('closing during a move rejects queued work and ignores a late welcome', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const greeting = gate();
+  f.beforeHello = async round => { if (round !== old) await greeting.promise; };
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await until(() => f.rounds.some(round => round !== old && round.hello));
+  const rejected = assert.rejects(f.request(1), /offline|host_restarted/);
+  f.link.close();
+  greeting.resolve();
+  await rejected;
+  await delay(30);
+  assert.equal(f.connected.length, 1);
+  assert.equal(f.rounds.every(round => round.closed), true);
+});
+
+test('a relay preference change waits for the active upload before sending the resume hello', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const upload = gate();
+  f.onMessage = async (round, message) => {
+    if (round === old && message.type === 'stream.open') await upload.promise;
+  };
+  const pending = f.link.send(JSON.stringify({ type: 'request', id: 1, method: 'attachments.add',
+    params: { source: { bytes: null } } }), new Uint8Array([1, 2, 3]));
+  await until(() => old.messages.some(message => message.type === 'stream.open'));
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.relayChanged();
+  await delay(20);
+  assert.equal(f.rounds.length, 1);
+  upload.resolve();
+  await until(() => f.connected.length === 2);
+  assert.equal(old.messages.some(message => message.type === 'stream.end'), true);
+  assert.equal(old.requests.length, 1);
+  assert.equal(f.current.requests.length, 0);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('background network changes wait for foreground and hosts without standby never join one', async t => {
+  const f = await fixture(t, { features: [] });
+  f.link.setForeground(false);
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  f.link.networkChanged(false);
+  f.link.relayChanged();
+  await delay(20);
+  assert.equal(f.rounds.length, 1);
+  f.link.setForeground(true);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, f.preferred);
+  assert.equal(f.current.hello.standby, undefined);
+  assert.equal(f.rounds.some(round => round.hello?.standby === 'join'), false);
+});
+
+test('legacy credentials are confined to the fixed main relay, including refusal refreshes and explicit pins', async () => {
+  const pin = encodeBase64Url(new Uint8Array(32));
+  const regional = 'https://hk.relay.kettu.sh';
+  for (const route of [
+    { urls: [RELAY_URL], expected: 'main' },
+    { urls: [regional], expected: 'regional' },
+    { urls: [RELAY_URL], resolved: ['https://192.0.2.12:7443'], expected: 'regional' },
+    { urls: [RELAY_URL], pin, expected: null },
+    { urls: [], own: { url: RELAY_URL, pin }, expected: null },
+    { urls: [], own: { url: 'https://owner.example', pin }, expected: null },
+  ]) {
+    const asked = [];
+    const sent = [];
+    const connection = new HostConnection({
+      async dialRelay(_url, _id, token) {
+        sent.push(token);
+        throw new HostClosedError('forbidden');
+      },
+    }, {
+      appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' },
+      getMainRelayToken: async refused => { asked.push('main'); return refused ? 'main-fresh' : 'main-first'; },
+      getRelayToken: async refused => { asked.push('regional'); return refused ? 'regional-fresh' : 'regional-first'; },
+      getRelayPin: origin => origin === 'https://192.0.2.12:7443' ? pin : null,
+      resolveRelayEndpoints: route.resolved === undefined ? undefined : () => route.resolved,
+    }, { onReceive() {}, onDisconnect() {}, onVerificationCode() {} });
+    const host = { addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', ...route } };
+    for (const candidate of connection.routes(host, false)) await assert.rejects(candidate.dial());
+    assert.deepEqual(asked, route.expected === null ? [] : [route.expected, route.expected]);
+    assert.deepEqual(sent, route.expected === null ? [null] : [`${route.expected}-first`, `${route.expected}-fresh`]);
+  }
+});
+
+test('region updates compare a live relay after the iOS delay and coalesce notifications', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  f.available.push('https://hk.relay.kettu.sh');
+  f.preferred = f.available[1];
+  const before = f.dials.length;
+  f.link.relayRegionsChanged();
+  f.link.relayRegionsChanged();
+  t.mock.timers.tick(2999);
+  await delay(5);
+  assert.equal(f.dials.length, before);
+  t.mock.timers.tick(1);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, f.preferred);
+  assert.equal(f.dials.filter(item => item.origin === f.preferred).length, 1);
+});
+
+test('drain on the current preferred relay moves even to a slower relay while backgrounded', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.preferred = RELAY_URL;
+  f.available.push('https://hk.relay.kettu.sh');
+  f.handshakeDelay[f.available[1]] = 100;
+  f.link.setForeground(false);
+  old.drain();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, 'https://hk.relay.kettu.sh');
+  assert.equal(old.closed, true);
+  assert.equal(f.read.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('standby drain replaces only that origin and preserves direct traffic and later standbys', async t => {
+  const f = await fixture(t, { direct: true, handshakeDelay: { [RELAY_URL]: 100 } });
+  await until(() => f.link.standby?.isStandby);
+  const direct = f.current;
+  const old = f.standby;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  f.available.push('https://hk.relay.kettu.sh');
+  old.drain();
+  await until(() => f.link.standby?.isStandby && f.standby !== old);
+  assert.equal(f.standby.path, 'https://hk.relay.kettu.sh');
+  assert.equal(old.closed, true);
+  assert.equal(f.current, direct);
+  assert.equal(direct.closed, false);
+  old.drain();
+  f.link.relayDrained('https://unrelated.relay.kettu.sh');
+  f.link.relayRegionsChanged();
+  await delay(15);
+  assert.equal(f.standby.closed, false);
+  assert.equal(f.connected.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('a draining relay reconnects with its cursor when no other path opens', async t => {
+  const f = await fixture(t);
+  const old = f.current;
+  const pending = f.request(1);
+  await until(() => f.read.length === 1);
+  await f.publish({ type: 'event', event: { type: 'session.summary' } });
+  await until(() => f.received.length === 1);
+  old.drain();
+  await until(() => f.connected.length === 2);
+  assert.equal(old.closed, true);
+  assert.deepEqual(f.current.hello.resume, { token: 'session', received: 1 });
+  assert.equal(f.read.length, 1);
+  await f.publish({ type: 'response', id: 1, result: null });
+  await pending;
+});
+
+test('relay comparison keeps the first joined relay and skips later dials after success', async t => {
+  const f = await fixture(t);
+  const hk = 'https://hk.relay.kettu.sh';
+  const sh = 'https://sh.relay.kettu.sh';
+  f.available.push(hk, sh);
+  f.preferred = hk;
+  f.link.relayChanged();
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, hk);
+  assert.equal(f.dials.some(item => item.origin === sh), false);
+});
+
+test('a failed relay dial immediately starts the next comparison candidate', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const hk = 'https://hk.relay.kettu.sh';
+  const sh = 'https://sh.relay.kettu.sh';
+  f.available.push(hk, sh);
+  f.denied.push(hk);
+  f.current.drain();
+  t.mock.timers.tick(0);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, sh);
+  assert.deepEqual(f.dials.filter(item => item.origin).map(item => item.origin), [RELAY_URL, hk, sh]);
+  assert.equal(Date.now(), 100000);
+});
+
+test('a pending relay starts its fallback after two seconds and a late loser is closed before Noise', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const hk = 'https://hk.relay.kettu.sh';
+  const sh = 'https://sh.relay.kettu.sh';
+  const held = gate();
+  f.available.push(hk, sh);
+  f.beforeRelayDial = async origin => { if (origin === hk) await held.promise; };
+  f.current.drain();
+  t.mock.timers.tick(0);
+  await until(() => f.dials.some(item => item.origin === hk));
+  t.mock.timers.tick(1999);
+  await delay(5);
+  assert.equal(f.dials.some(item => item.origin === sh), false);
+  t.mock.timers.tick(1);
+  await until(() => f.connected.length === 2);
+  assert.equal(f.current.path, sh);
+  held.resolve();
+  await until(() => f.rounds.some(round => round.path === hk && round.closed));
+  assert.equal(f.rounds.find(round => round.path === hk).hello, undefined);
+});
+
+test('relay comparison has one four-second deadline and cancellation closes late transports', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
+  const f = await fixture(t);
+  const old = f.current;
+  const held = gate();
+  f.available.push('https://hk.relay.kettu.sh', 'https://sh.relay.kettu.sh');
+  f.beforeRelayDial = async origin => { if (origin !== RELAY_URL) await held.promise; };
+  f.link.networkChanged(false);
+  t.mock.timers.tick(0);
+  await until(() => f.dials.filter(item => item.origin).length === 2);
+  t.mock.timers.tick(2000);
+  await until(() => f.dials.filter(item => item.origin).length === 3);
+  t.mock.timers.tick(2000);
+  await until(() => !f.link.comparing);
+  assert.equal(f.current, old);
+  assert.equal(old.closed, false);
+  held.resolve();
+  await until(() => f.rounds.length === 3 && f.rounds.slice(1).every(round => round.closed));
+  assert.equal(f.rounds.slice(1).every(round => round.hello === undefined), true);
+});

@@ -5,7 +5,9 @@
 // - Modal PairingSheet overlay and pushed Hosts / Settings / SessionDetail routes
 
 import { ComponentContent, KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { AccountViewState, initialAccountState } from '@kettu/kit';
 import type { BotSummary, HostSummary } from '@kettu/kit';
+import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import {
   BOTTOM_INSET_KEY,
   HOST_FOREGROUND_KEY,
@@ -71,6 +73,7 @@ const GLASS_MATERIAL: SystemMaterialParams = {
 @Entry
 @Component
 struct Index {
+  @StorageLink(ACCOUNT_STATE_KEY) @Watch('syncHostAccount') account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_DARK_MODE_KEY) @Watch('syncStatusBar') systemDark: boolean = false;
   @StorageLink(SYSTEM_LANGUAGE_KEY) systemLanguage: string = 'zh-Hans';
   @StorageLink(TOP_INSET_KEY) topInset: number = 0;
@@ -212,6 +215,7 @@ struct Index {
     this.syncStatusBar();
     this.syncHostForeground();
     this.syncHostNetwork();
+    this.syncHostAccount();
     this.store.restoreHosts();
     this.consumePairingLink();
   }
@@ -226,6 +230,10 @@ struct Index {
 
   syncHostNetwork(): void {
     this.store.networkChanged(this.hostNetwork.endsWith(':cellular'));
+  }
+
+  syncHostAccount(): void {
+    this.store.accountChanged();
   }
 
   consumePairingLink(): void {

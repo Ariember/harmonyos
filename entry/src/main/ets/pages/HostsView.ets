@@ -7,6 +7,8 @@ import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { AccountComputersSection } from '../components/AccountComputersSection';
+import { ConnectionMark } from '../components/ConnectionMark';
+import { sessionStrings } from '../theme/SessionStrings';
 
 @Component
 export struct HostsView {
@@ -20,6 +22,19 @@ export struct HostsView {
   }
 
   private connectionLabel(host: HostSummary): string {
+    const copy = sessionStrings(this.strings.language);
+    if (host.signal === 'connecting') return copy.connecting;
+    if (host.signal === 'reconnecting') return copy.reconnecting;
+    if (host.connection === 'offline') {
+      switch (host.connectionReason) {
+        case 'removed':
+        case 'rejected': return copy.removed;
+        case 'update_client': return copy.updateClient;
+        case 'update_host': return copy.updateHost;
+        case 'other_account': return copy.otherAccount;
+        default: return host.signal === 'unreachable' ? this.strings.connStatusUnreachable : this.strings.connectionOffline;
+      }
+    }
     if (host.connection === 'direct') {
       return this.strings.connectionDirect;
     }
@@ -64,8 +79,8 @@ export struct HostsView {
       .backgroundColor(this.palette.app)
       .border({ width: { bottom: 1 }, color: this.palette.lineSubtle });
 
-      if (this.store.listError) {
-        Text(this.strings.sessionActionFailed).fontColor(this.palette.danger);
+      if (this.store.hostStorageError) {
+        Text(this.strings.hostStorageFailed).fontColor(this.palette.danger);
       }
       Scroll() {
         Column({ space: 12 }) {
@@ -77,10 +92,10 @@ export struct HostsView {
           ForEach(this.store.hosts, (host: HostSummary) => {
             Column({ space: 10 }) {
               Row({ space: 10 }) {
-                Circle()
-                  .width(10)
-                  .height(10)
-                  .foregroundColor(host.connection === 'offline' ? this.palette.faint : this.palette.online);
+                ConnectionMark({
+                  signal: host.signal ?? (host.connection === 'offline' ? 'offline' : 'connected'),
+                  palette: this.palette, dotSize: 10,
+                });
                 Column({ space: 2 }) {
                   Text(host.name)
                     .fontSize(scaledFont(16, this.store.textSizeIndex))
@@ -141,7 +156,7 @@ export struct HostsView {
             .backgroundColor(this.palette.card)
             .borderRadius(16)
             .border({ width: 1, color: this.palette.lineSubtle });
-          }, (host: HostSummary) => host.id + '/' + host.connection);
+          }, (host: HostSummary) => host.id + '/' + host.connection + '/' + host.signal + '/' + host.connectionReason);
         }
         .width('100%')
         .padding(16);

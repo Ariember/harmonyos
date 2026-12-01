@@ -51,13 +51,13 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - Rounded composer with host-provided model, mode and effort choices, command insertion, context usage, stop, queue editing/removal/immediate send, and reconnect delivery status.
   - Hosts list & status view (direct LAN / relay transport indicators, latency, add/unpair)
   - Account devices after sign-in: the account's computers (`GET /api/v1/me/clients` merged with relay `/v1/hosts` rows) appear on the Computers page and in onboarding with one-tap quick-connect through the official relay — discovery pairing with the shared 6-digit code, device-level keypair in the Asset Store, then saved as a paired host
-  - `RelayRegionStore` mirrors iOS RelayRegionService: verified signed region list cached with ETag, two-ping round-trip measurement on a foreground cadence, drain handling, `relay.prefer` sent on connect and on every state change, and ranked endpoints feeding `HostConnection` dials. Certificate-pinned regions are excluded until TLS pinning exists.
+  - `RelayRegionStore` mirrors iOS RelayRegionService: verified signed region list cached with ETag, two-ping round-trip measurement on a foreground cadence, drain handling, `relay.prefer` sent on connect and on every state change, and ranked endpoints feeding `HostConnection` dials. For pinned regions, both the speed test and relay dial verify the leaf SPKI over the bound TLS socket before sending application data.
   - *Connection* settings screen ported from the iOS ConnectionView: official-relay toggle, selectable relay nodes with live speed testing (automatic or manual choice), per-computer reachability (LAN / relay region / connecting / offline), and the what-the-relay-sees privacy pair
   - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection, About & Support) with Appearance (color mode, text size), Language, About and Help (iOS HelpView: documentation, what's new, report and GitHub star rows) sub pages
 
 ## Session Ownership
 
-`HostConnection` owns one Noise connection, parallel direct/relay authentication, receive acknowledgements and heartbeat probes. `HostLink` retains the paired host and outstanding calls across reconnects with a 1–30 second retry delay. A successful v2 resume keeps requests the host has read pending and replays unread requests with increasing wire IDs. A fresh host session rejects uncertain sent requests so a write is never automatically executed twice. Foreground changes adjust host pace, while network changes probe the active route and avoid local addresses when only cellular service is available.
+`HostConnection` owns one Noise connection, parallel direct/relay authentication, receive acknowledgements and heartbeat probes. `HostLink` retains the paired host and outstanding calls across reconnects with a 1–30 second retry delay. A successful v2 resume keeps requests the host has read pending and replays unread requests with increasing wire IDs. A fresh host session rejects uncertain sent requests so a write is never automatically executed twice. Foreground changes adjust host pace. A network change triggers path comparison. On a resumable session the client can move to a better route, and a host advertising standby support can keep a relay ready to take over if the direct path fails. Cellular-only connections skip local addresses.
 
 `LiveHost` binds the protocol to HarmonyOS transport, compression and Asset Store. `HostSessions` associates replies with callers and publishes streaming updates once per 16 ms frame. `LiveSessions` owns raw snapshots, patch sequence checks, missing-range recovery, older-page merging, queue IDs and configuration. `OptimisticSend` reconciles local text bubbles with the matching device's host echoes while retaining their render IDs.
 
@@ -65,7 +65,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
 
 `ConversationRows` groups adjacent tool/thought entries and caches Markdown for completed reply segments. Changed rows receive a new render revision for ArkUI V1, while untouched rows retain their keys and local input state. `SessionDetailPage` retains tool expansion and scroll position, and presents `SessionHeader`, `PlanStrip`, `WorkLine`, `ThreadEntryView`, `RunStatusLine` and `ComposerBar`. Inline code, tool summaries and controls use the shared palette in both themes.
 
-Attachment upload, artifact-file and link-icon disk caches, standby connections, and mid-session route switching remain follow-up work. Certificate-pinned relay transport still requires a supported native verification path. Unsupported desktop panels appear as a localized placeholder in the conversation.
+Attachment upload, artifact-file and link-icon disk caches remain follow-up work. Unsupported desktop panels appear as a localized placeholder in the conversation.
 
 ### Batch 2 — Full Session Workbench & Agents (Planned)
 

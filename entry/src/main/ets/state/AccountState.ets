@@ -1,5 +1,7 @@
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
+import { UIContext } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { i18n } from '@kit.LocalizationKit';
 import { http } from '@kit.NetworkKit';
 import {
   ACCOUNT_ORIGIN, AccountCrypto, AccountError, AccountResponse, AccountService, AccountSession,
@@ -7,6 +9,7 @@ import {
   encodeBase64Url, utf8Encode,
 } from '@kettu/kit';
 import { SecureAccountVault } from './AccountVault';
+import { loadAppearancePrefs } from './AppearancePrefs';
 
 export const ACCOUNT_STATE_KEY: string = 'kettu_account_state';
 
@@ -57,14 +60,27 @@ export const accountSession: AccountSession = new AccountSession(
 
 export function initializeAccount(filesDir: string): void {
   accountVault.initialize(filesDir);
+  accountSession.setLanguage(accountLanguage());
   accountSession.initialize();
+}
+
+function accountLanguage(): string {
+  const preference = loadAppearancePrefs().language;
+  const language = preference === 'system' ? i18n.System.getSystemLanguage() : preference;
+  return language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+}
+
+export async function refreshAccount(language: string = accountLanguage()): Promise<void> {
+  accountSession.setLanguage(language);
+  await accountSession.check();
 }
 
 export async function signInAccount(context: common.Context | undefined, language: string, name?: string | null): Promise<void> {
   accountSession.setLanguage(language);
   const client: ClientInfo = {
     kind: 'harmonyos', name: name || deviceInfo.marketName || deviceInfo.productModel,
-    os: `HarmonyOS ${deviceInfo.osFullName}`, arch: deviceInfo.abiList, version: '0.0.1',
+    os: `HarmonyOS ${deviceInfo.osFullName}`, arch: deviceInfo.abiList,
+    version: bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName,
   };
   await accountSession.signIn(client, async (url: string): Promise<void> => {
     if (context === undefined) {
@@ -72,6 +88,28 @@ export async function signInAccount(context: common.Context | undefined, languag
     }
     await (context as common.UIAbilityContext).openLink(url);
   });
+}
+
+export async function confirmAccountSignOut(context: UIContext, zh: boolean): Promise<void> {
+  await accountSession.confirmSignOut(async (): Promise<boolean> => {
+    const result = await context.getPromptAction().showDialog({
+      title: zh ? '退出 Kettu 登录？' : 'Sign out of Kettu?',
+      message: zh ? '通过中继连接的电脑会保留，重新登录后可再次连接。' :
+        'Computers reached through the relay stay on this device and connect again once you sign in.',
+      buttons: [
+        { text: zh ? '取消' : 'Cancel', color: '' },
+        { text: zh ? '退出登录' : 'Sign out', color: '#D92D20' },
+      ],
+    });
+    return result.index === 1;
+  });
+}
+
+export async function openAccountDevices(context: common.Context | undefined, zh: boolean): Promise<void> {
+  if (context === undefined) {
+    throw new AccountError('browser');
+  }
+  await (context as common.UIAbilityContext).openLink(`${ACCOUNT_ORIGIN}${zh ? '/zh-CN' : ''}/account/devices/`);
 }
 
 export function accountMessage(state: AccountViewState, zh: boolean): string {
@@ -85,10 +123,17 @@ export function accountMessage(state: AccountViewState, zh: boolean): string {
     case 'device_limit':
       return zh ? '已达到设备数量上限，请在 kettu.sh 账号页面移除旧设备。' : 'Device limit reached. Remove an old device on your kettu.sh account page.';
     case 'account_disabled':
-      return zh ? '此账号已停用。' : 'This account has been disabled.';
+      return zh ? '此账号已停用，请联系 hello@kettu.sh。' : 'This account has been disabled. Contact hello@kettu.sh.';
     case 'expired':
-    case 'invalid_grant':
     case 'invalid_token':
+      return zh ? '登录已失效，请重新登录。' : 'Your sign-in has ended. Please sign in again.';
+    case 'invalid_grant':
+      if (state.reason === 'signed_out_from_account_page') {
+        return zh ? '此设备已在 Kettu 网站上退出登录。' : 'This device was signed out on the Kettu website.';
+      }
+      if (state.reason === 'signed_out_by_admin') {
+        return zh ? 'Kettu 支持团队已结束此设备的登录。' : 'The Kettu support team ended the sign-in on this device.';
+      }
       return zh ? '登录已失效，请重新登录。' : 'Your sign-in has ended. Please sign in again.';
     case 'revocation':
       return zh ? '本机已退出。服务端撤销失败，可在 kettu.sh 设备页面移除此设备。' : 'Signed out locally. Remote revocation failed. Remove this device on kettu.sh.';

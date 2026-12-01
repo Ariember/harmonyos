@@ -100,9 +100,13 @@ export struct PairingSheet {
             .fontColor(this.palette.ink2)
             .textAlign(TextAlign.Center);
 
-          Button(this.strings.pairDone).width('100%').height(46)
-            .fontColor(this.palette.onFill).backgroundColor(this.palette.inkFill)
-            .onClick(() => this.store.confirmPairing());
+          if (this.store.pairing.matched === true) {
+            LoadingProgress().width(28).height(28);
+          } else {
+            Button(this.strings.pairDone).width('100%').height(46)
+              .fontColor(this.palette.onFill).backgroundColor(this.palette.inkFill)
+              .onClick(() => this.store.confirmPairing());
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Center)

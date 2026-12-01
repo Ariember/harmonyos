@@ -52,7 +52,7 @@ Pair a computer to access its sessions. Open a session to read its thread, send 
 1. Launch [Kettu](https://github.com/KettuAI/Kettu) on macOS, Windows, or Linux (or headless `kettu daemon`).
 2. Open **Settings › Remote access › Add device**.
 3. In Kettu for HarmonyOS, tap **Add computer** and scan the QR code or paste the `https://kettu.sh/pair#...` link.
-4. Compare the 6-digit codes on both screens, tap **Codes match** on the phone, and approve the device on your computer. The app reloads saved computers and attempts to reconnect on launch. A relay that requires certificate pinning currently needs a direct LAN route.
+4. Compare the 6-digit codes on both screens, tap **Codes match** on the phone, and approve the device on your computer. The app reloads saved computers and attempts to reconnect on launch. For a certificate-pinned relay, the client verifies the leaf public key before sending the WebSocket upgrade or a latency probe.
 
 ## CI & Releases
 

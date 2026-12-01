@@ -8,7 +8,8 @@ import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import type { HostSummary } from '@kettu/kit';
 import { parseMarkdown } from '@kettu/kit';
 import type { AppStore, LanguagePreference, ThemePreference } from '../state/AppStore';
-import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountMessage, accountSession, confirmAccountSignOut, openAccountDevices,
+  refreshAccount, signInAccount } from '../state/AccountState';
 import { AccountViewState, initialAccountState } from '@kettu/kit';
 import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
@@ -32,8 +33,8 @@ const KETTU_WEBSITE_URL: string = 'https://www.kettu.sh';
 const KETTU_DOCS_URL: string = 'https://www.kettu.sh/docs/';
 const KETTU_PRIVACY_URL: string = 'https://www.kettu.sh/privacy/';
 // Mirrors AppScope/app.json5 versionName/versionCode until the app reads its bundle info.
-const APP_VERSION: string = '0.1.0';
-const APP_VERSION_CODE: number = 2;
+const APP_VERSION: string = '0.1.1';
+const APP_VERSION_CODE: number = 3;
 
 interface LicenseEntry {
   name: string;
@@ -89,6 +90,7 @@ export struct SettingsPage {
   @State previewWidth: number = 0;
 
   aboutToAppear(): void {
+    void refreshAccount(this.isZh() ? 'zh-CN' : 'en');
     this.measureStorage();
     this.sliderPos = this.store.textSizeFollowsSystem ?
       systemScaleStepIndex(this.systemFontScale) : this.store.textSizeIndex;
@@ -1088,7 +1090,7 @@ export struct SettingsPage {
         textSizeIndex: this.store.textSizeIndex,
         onTap: () => {
           if (this.account.status === 'signedIn') {
-            void accountSession.signOut();
+            void confirmAccountSignOut(this.getUIContext(), this.isZh()).catch(() => {});
           } else if (this.account.status === 'signingIn') {
             accountSession.cancel();
           } else {
@@ -1102,8 +1104,7 @@ export struct SettingsPage {
           buttonStyle: 'subtle', palette: this.palette, textSizeIndex: this.store.textSizeIndex,
           enabledState: !this.account.busy,
           onTap: () => {
-            accountSession.setLanguage(this.isZh() ? 'zh-CN' : 'en');
-            void accountSession.check();
+            void refreshAccount(this.isZh() ? 'zh-CN' : 'en');
           },
         });
       }
@@ -1112,6 +1113,16 @@ export struct SettingsPage {
           text: this.isZh() ? '清除本机登录信息' : 'Clear saved sign-in',
           buttonStyle: 'subtle', palette: this.palette, textSizeIndex: this.store.textSizeIndex,
           onTap: () => { void accountSession.signOut(); },
+        });
+      }
+      if (this.account.error === 'device_limit' || this.account.error === 'revocation') {
+        KettuButton({
+          text: this.isZh() ? '在 kettu.sh 管理设备' : 'Manage devices on kettu.sh',
+          buttonStyle: 'subtle', palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+          onTap: () => {
+            void openAccountDevices(this.getUIContext().getHostContext(), this.isZh())
+              .catch(() => this.toast(this.isZh() ? '无法打开账号网页' : 'Could not open the account page'));
+          },
         });
       }
     }

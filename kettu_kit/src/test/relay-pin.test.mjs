@@ -4,10 +4,17 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import {
-  certificateMatchesPin, certificatePin, isValidPin, parsePinnedHttpHead, pinnedTarget, subjectPublicKeyInfo,
+  certificateMatchesPin, certificatePin, isValidPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, pinnedTarget, subjectPublicKeyInfo,
 } from '../main/ets/protocol/RelayPin.ts';
 import { utf8Encode } from '../main/ets/crypto/BaseEncoding.ts';
+
+const transportSource = stripTypeScriptTypes(
+  readFileSync(new URL('../main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''),
+);
 
 // A self-signed RSA certificate (CN=pin-test) generated with openssl for this test only.
 const CERT_DER_B64 =
@@ -38,7 +45,7 @@ test('subjectPublicKeyInfo refuses truncated or malformed input', () => {
   assert.equal(subjectPublicKeyInfo(broken), null);
 });
 
-test('pinnedTarget parses bare-IP origins only', () => {
+test('pinnedTarget parses IP literals and named owner-hosted HTTPS origins', () => {
   assert.deepEqual(pinnedTarget('https://47.77.214.74:34945'), {
     host: '47.77.214.74', port: 34945, hostHeader: '47.77.214.74:34945',
   });
@@ -48,7 +55,10 @@ test('pinnedTarget parses bare-IP origins only', () => {
   assert.deepEqual(pinnedTarget('https://[2001:db8::1]:8443'), {
     host: '2001:db8::1', port: 8443, hostHeader: '[2001:db8::1]:8443',
   });
-  assert.equal(pinnedTarget('https://relay.kettu.sh'), null);
+  assert.deepEqual(pinnedTarget('https://relay.example:8443'), {
+    host: 'relay.example', port: 8443, hostHeader: 'relay.example:8443',
+  });
+  assert.equal(pinnedTarget('https://name@relay.example'), null);
   assert.equal(pinnedTarget('http://47.77.214.74:34945'), null);
   assert.equal(pinnedTarget('https://47.77.214.74:0'), null);
   assert.equal(pinnedTarget('https://999.1.1.1'), null);
@@ -69,4 +79,66 @@ test('isValidPin accepts base64url SHA-256 only', () => {
   assert.equal(isValidPin(REFERENCE_PIN), true);
   assert.equal(isValidPin('AAAA'), false);
   assert.equal(isValidPin(''), false);
+});
+
+test('pinned WebSocket upgrade must acknowledge the challenge and protocol', () => {
+  const header = utf8Encode('HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\n' +
+    'Connection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: answer\r\n\r\n');
+  assert.ok(isWebSocketUpgrade(header, 'answer'));
+  assert.equal(isWebSocketUpgrade(header, 'different'), false);
+  assert.equal(isWebSocketUpgrade(utf8Encode('HTTP/1.1 101 OK\r\nSec-WebSocket-Accept: answer\r\n\r\n'), 'answer'), false);
+});
+
+test('pinned ping binds before listening, verifies before writing, and times a second request', async () => {
+  const calls = [];
+  const listeners = new Map();
+  let bound = false;
+  const tls = {
+    async bind() { bound = true; },
+    on(event, fn) { if (bound) listeners.set(event, fn); },
+    async connect() { calls.push('connect'); },
+    async getRemoteCertificate() { calls.push('certificate'); return { data: certDer() }; },
+    async send(bytes) {
+      assert.match(Buffer.from(bytes).toString(), /^GET \/v1\/ping HTTP\/1\.1/);
+      calls.push('ping');
+      listeners.get('message')({ message: utf8Encode('HTTP/1.1 204 No Content\r\n\r\n').buffer });
+    },
+    close() { calls.push('close'); },
+  };
+  const create = new Function('socket', 'hilog', 'pinnedTarget', 'certificateMatchesPin', 'parsePinnedHttpHead',
+    'concatBytes', 'systemDateTime', 'literalAddress', 'connection', transportSource + '\nreturn pinnedPing;');
+  const ping = create({ constructTLSSocketInstance: () => tls, Protocol: {} }, { info() {} },
+    pinnedTarget, certificateMatchesPin, parsePinnedHttpHead, parts => Uint8Array.from(Buffer.concat(parts)),
+    { getUptime: () => Math.floor(performance.now()), TimeType: { STARTUP: 0 } }, literalAddress,
+    { getAddressesByName: () => new Promise(() => {}) });
+  const origin = 'https://127.0.0.1:443';
+  const rtt = await ping(origin, REFERENCE_PIN, 500);
+  assert.ok(typeof rtt === 'number' && rtt >= 0);
+  assert.deepEqual(calls.splice(0), ['connect', 'certificate', 'ping', 'ping', 'close']);
+  assert.equal(await ping(origin, 'different', 500), null);
+  assert.deepEqual(calls.splice(0), ['connect', 'certificate', 'close']);
+  assert.equal(await ping('https://relay.example', REFERENCE_PIN, 10), null);
+  assert.deepEqual(calls, ['close']);
+});
+
+test('pinned relay enforces message limits as soon as the frame header is available', () => {
+  const read = new Function('MAX_RELAY_MESSAGE', transportSource + '\nreturn readFrame;')(65536);
+  assert.deepEqual([...read(Uint8Array.of(0x82, 1, 42)).frame.payload], [42]);
+  assert.equal(read(Uint8Array.of(0x82, 126, 0)), null);
+  assert.throws(() => read(Uint8Array.of(0x82, 127, 0xff, 0, 0, 0, 0, 0, 0, 0)), /too large/);
+  assert.throws(() => read(Uint8Array.of(0x82, 127, 0, 0, 0, 0, 0, 1, 0, 1)), /too large/);
+});
+
+test('fragmented relay text and a binary frame in the same TLS read preserve their message boundaries', async () => {
+  const wire = Uint8Array.of(0x01, 1, 65, 0x8a, 0, 0x80, 1, 66, 0x82, 1, 42);
+  const stream = { async read() { return wire; } };
+  const makeTransport = new Function('MAX_RELAY_MESSAGE', 'concatBytes', 'stream', transportSource +
+    '\nreturn new PinnedRelayTransport(stream, {});');
+  const transport = makeTransport(65536, parts => Uint8Array.from(Buffer.concat(parts)), stream);
+  const textFrame = await transport.nextMessage();
+  assert.equal(textFrame.opcode, 1);
+  assert.equal(Buffer.from(textFrame.payload).toString(), 'AB');
+  const binaryFrame = await transport.nextMessage();
+  assert.equal(binaryFrame.opcode, 2);
+  assert.deepEqual([...binaryFrame.payload], [42]);
 });
