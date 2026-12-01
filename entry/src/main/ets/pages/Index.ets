@@ -84,6 +84,9 @@ struct Index {
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
   // Animated launch splash covering the live app beneath until it flies out.
   @State splashActive: boolean = true;
+  // Defer heavy MainTabs hydration by one beat so LaunchSplash presents frame 0 immediately
+  // without stalling behind a 700-row initial list build.
+  @State shellReady: boolean = false;
   @State currentTab: number = 0;
   @State overlayRoute: OverlayRoute = 'none';
   // Session detail reached from the Overview returns there instead of the home shell.
@@ -218,6 +221,9 @@ struct Index {
     this.syncHostAccount();
     this.store.restoreHosts();
     this.consumePairingLink();
+    setTimeout(() => {
+      this.shellReady = true;
+    }, 80);
   }
 
   aboutToDisappear(): void {
@@ -258,6 +264,11 @@ struct Index {
           topInset: this.topInset,
           bottomInset: this.bottomInset,
         });
+      } else if (!this.shellReady) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.palette().app);
       } else if (this.overlayRoute === 'create') {
         NewSessionPage({
           hosts: this.store.hosts, store: this.store, palette: this.palette(), strings: this.strings(),
@@ -412,6 +423,7 @@ struct Index {
           tagline: this.strings().welcomeTagline,
           dark: this.isDark(),
           landsInSnow: this.store.showsOnboarding,
+          reduceMotion: this.store.reduceMotion,
           onDone: () => {
             this.splashActive = false;
           },
