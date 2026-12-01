@@ -3,7 +3,7 @@
 // Storage settings screen measures and clears it. File access goes through CacheFileOps so the
 // logic itself is plain TypeScript the Node tests drive with in-memory files.
 
-import type { SessionSummary, SessionThread, ThreadEntry } from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
+import type { ArtifactSummary, SessionSummary, SessionThread, ThreadEntry } from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
 
 export interface CacheFileOps {
   read(path: string): string | undefined;
@@ -16,6 +16,7 @@ export interface CacheFileOps {
 export interface CachedLists {
   savedAt: number;
   sessions: SessionSummary[];
+  artifacts?: ArtifactSummary[];
 }
 
 export interface CachedThread {

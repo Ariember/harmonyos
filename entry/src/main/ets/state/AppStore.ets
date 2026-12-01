@@ -20,6 +20,7 @@ import {
   KnownHostRef,
   ownRelayEndpoint,
   PairedHost,
+  decodeBase64Url,
   encodeBase64Url,
   utf8Encode,
   HostConnectionKind,
@@ -45,7 +46,7 @@ import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
-import type { AttachmentRecord, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
+import type { ArtifactContent, PublishedArtifactMark, AttachmentRecord, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
 import { HostSessions } from './HostSessions';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
@@ -138,6 +139,81 @@ export class AppStore {
   usageLimitsBusy: boolean = false;
   bots: BotSummary[] = [];
   artifacts: ArtifactSummary[] = [];
+  deletedArtifacts: ArtifactSummary[] = [];
+  artifactLoading: string[] = [];
+  artifactFailures: string[] = [];
+  private artifactRequests: Map<string, number> = new Map();
+  private libraryVisible: boolean = false;
+  publishedArtifacts: Map<string, PublishedArtifactMark[]> = new Map();
+
+  private async readSharing(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    try {
+      if ((await client.call(client.wire.hostInfo())).publishes && this.clients.get(hostId) === client) {
+        await client.call(client.wire.sharingStatus());
+      }
+    } catch { /* Sharing is optional on older computers and daemons. */ }
+  }
+
+  showArtifactLibrary(visible: boolean): void {
+    this.libraryVisible = visible;
+    if (visible) for (const host of this.hosts) {
+      void this.refreshArtifacts(host.id);
+      void this.readSharing(host.id);
+    }
+  }
+
+  async refreshArtifacts(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    const request = client.wire.listArtifacts();
+    this.artifactRequests.set(hostId, request.id);
+    if (!this.artifactLoading.includes(hostId)) this.artifactLoading = this.artifactLoading.concat(hostId);
+    const current = (): boolean => this.clients.get(hostId) === client && this.artifactRequests.get(hostId) === request.id;
+    try {
+      const live = await client.call(request);
+      if (!current() || live.artifacts === undefined) return;
+      this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(live.artifacts);
+      this.saveListsToCache(hostId);
+      const deleted = await client.call(client.wire.listArtifacts(true));
+      if (!current() || deleted.artifacts === undefined) return;
+      this.deletedArtifacts = this.deletedArtifacts.filter(a => a.hostId !== hostId).concat(deleted.artifacts);
+      this.artifactFailures = this.artifactFailures.filter(id => id !== hostId);
+    } catch {
+      if (current() && !this.artifactFailures.includes(hostId)) this.artifactFailures = this.artifactFailures.concat(hostId);
+    } finally {
+      if (current()) this.artifactLoading = this.artifactLoading.filter(id => id !== hostId);
+    }
+  }
+
+  private artifactClient(art: ArtifactSummary): HostSessions {
+    const client = this.clients.get(art.hostId);
+    if (!client || !this.hostOnline(art.hostId)) throw new Error('offline');
+    return client;
+  }
+
+  async readArtifact(art: ArtifactSummary): Promise<ArtifactContent> {
+    const client = this.artifactClient(art);
+    const update = await client.call(client.wire.readArtifact(art.id, art.version));
+    if (!update.artifactContent) throw new Error('Missing artifact content');
+    return update.artifactContent;
+  }
+
+  async readArtifactFile(art: ArtifactSummary, path: string): Promise<Uint8Array> {
+    const client = this.artifactClient(art);
+    const update = await client.call(client.wire.artifactFile(art.id, art.version, path));
+    const bytes = update.artifactBytes === undefined ? null :
+      decodeBase64Url(update.artifactBytes.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+    if (!bytes) throw new Error('Invalid file bytes');
+    return bytes;
+  }
+
+  async changeArtifact(art: ArtifactSummary, method: 'rename' | 'delete' | 'undelete', title?: string): Promise<void> {
+    const client = this.artifactClient(art);
+    await client.call(client.wire.changeArtifact(art.id, method, title));
+    await this.refreshArtifacts(art.hostId);
+  }
 
   selectedHostId: string | null = null;
   searchQuery: string = '';
@@ -914,6 +990,10 @@ export class AppStore {
     this.deviceCache?.flush();
     for (const client of this.clients.values()) { client.close(); }
     this.clients.clear();
+    this.artifactRequests.clear();
+    this.artifactLoading = [];
+    this.artifactFailures = [];
+    this.publishedArtifacts = new Map();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.preferSent.clear();
@@ -929,6 +1009,7 @@ export class AppStore {
     this.deviceCache?.saveLists(hostId, () => ({
       savedAt: Date.now(),
       sessions: this.sessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
+      artifacts: this.artifacts.filter(a => a.hostId === hostId),
     }));
   }
 
@@ -941,6 +1022,12 @@ export class AppStore {
   }
 
   private receiveUpdate(hostId: string, update: LiveSessionUpdate): void {
+    if (update.publishedMarks !== undefined) {
+      const marks = new Map(this.publishedArtifacts);
+      marks.set(hostId, update.publishedMarks);
+      this.publishedArtifacts = marks;
+    }
+    if (update.artifactsChanged && this.libraryVisible) void this.refreshArtifacts(hostId);
     if (update.sessions) {
       this.sessions = this.sessions.filter((s: SessionSummary) => s.hostId !== hostId)
         .concat(update.sessions.map((s: SessionSummary) =>
@@ -1334,6 +1421,10 @@ export class AppStore {
     } else {
       this.hosts = this.hosts.concat([next]);
     }
+    if (signal !== 'connected' && this.artifactLoading.includes(host.id)) {
+      this.artifactRequests.delete(host.id);
+      this.artifactLoading = this.artifactLoading.filter(id => id !== host.id);
+    }
     this.syncSelection();
     this.updateUsageHosts();
   }
@@ -1433,6 +1524,10 @@ export class AppStore {
     this.savedHosts.set(host.id, host);
     client.wire.identify(host.name, deviceId, resumed);
     this.showHost(host, 'connected');
+    if (this.libraryVisible) {
+      void this.refreshArtifacts(host.id);
+      void this.readSharing(host.id);
+    }
     this.preferSent.delete(host.id);
     void this.syncRelayPrefer(host.id);
     void this.refreshDevices();
@@ -1459,6 +1554,7 @@ export class AppStore {
     const cached = this.deviceCache?.lists(hostId);
     if (cached === undefined || this.sessions.some((s: SessionSummary): boolean => s.hostId === hostId)) return;
     this.sessions = this.sessions.concat(cached.sessions);
+    if (cached.artifacts) this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
     this.syncSelection();
   }
 
@@ -1576,6 +1672,12 @@ export class AppStore {
     this.deviceCache?.remove(hostId);
     this.usageFeed?.forget(hostId);
     this.usageLimitsFeed?.forget(hostId);
+    this.publishedArtifacts.delete(hostId);
+    this.artifactRequests.delete(hostId);
+    this.artifactLoading = this.artifactLoading.filter(id => id !== hostId);
+    this.artifactFailures = this.artifactFailures.filter(id => id !== hostId);
+    this.artifacts = this.artifacts.filter(a => a.hostId !== hostId);
+    this.deletedArtifacts = this.deletedArtifacts.filter(a => a.hostId !== hostId);
     this.listRequests.delete(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);

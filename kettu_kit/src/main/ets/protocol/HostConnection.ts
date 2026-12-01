@@ -2,6 +2,7 @@ import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
 import { NoiseHandshake } from '../crypto/Noise';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
+import { HostDownloads } from './HostDownloads';
 import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
@@ -260,6 +261,8 @@ export class HostConnection {
   private nextStream: number = 1;
   private uploads: Map<number, HostUpload> = new Map();
   private uploading: number = 0;
+  private downloads = new HostDownloads((raw: string): void => this.callbacks.onReceive(raw),
+    (stream: number): void => { void this.control({ type: 'stream.cancel', stream }); });
   private prepared: AuthenticatedRoute | null = null;
   private endpoint: PairedHost | null = null;
   private held: boolean = false;
@@ -343,6 +346,8 @@ export class HostConnection {
     this.pingAt = 0;
     this.scheduleHeartbeat();
   }
+
+  finishDownloads(): void { this.downloads.close(); }
 
   keepAsStandby(): void {
     this.aside = true;
@@ -465,6 +470,7 @@ export class HostConnection {
     this.ended = error;
     this.release();
     this.online = false;
+    this.downloads.close();
     this.uploads.clear();
     clearTimeout(this.heartbeat);
     clearTimeout(this.ackTimer);
@@ -781,7 +787,12 @@ export class HostConnection {
 
   private receive(message: ChannelMessage, endpoint: PairedHost): void {
     if (this.held) { this.heldMessage = message; return; }
-    if (message.kind !== 'json') throw new Error('Unexpected binary host message');
+    if (message.kind === 'bytes') {
+      if (!this.online || this.aside || this.promoting) return;
+      this.downloads.append(message.stream, message.data);
+      this.countReceived();
+      return;
+    }
     const value = objectValue(message.value);
     if (value === null || typeof value.type !== 'string') throw new Error('Invalid host message');
     if (value.type === 'closing') {
@@ -838,7 +849,14 @@ export class HostConnection {
       return;
     }
     if (!this.online) return;
-    if (value.type === 'stream.cancel') {
+    const result = objectValue(value.result);
+    const bytes = objectValue(result?.bytes);
+    if (value.type === 'response' && typeof value.id === 'number' && result && bytes && '$stream' in bytes) {
+      this.downloads.begin(value.id, bytes.$stream as number, bytes.size as number, result);
+    } else if ((value.type === 'stream.end' || value.type === 'stream.cancel') &&
+      typeof value.stream === 'number' && value.stream % 2 === 0) {
+      this.downloads.end(value.stream, value.type === 'stream.end');
+    } else if (value.type === 'stream.cancel') {
       const stream = value.stream;
       const pending = typeof stream === 'number' ? this.uploads.get(stream) : undefined;
       if (pending !== undefined) {
@@ -855,6 +873,10 @@ export class HostConnection {
       }
       this.callbacks.onReceive(JSON.stringify(value));
     }
+    this.countReceived();
+  }
+
+  private countReceived(): void {
     if (this.protocol >= RESUME_VERSION) {
       this.received++;
       if (++this.unacked >= 32) {
