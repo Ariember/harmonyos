@@ -17,6 +17,7 @@ import {
   TOP_INSET_KEY,
 } from '../entryability/EntryAbility';
 import { AppStore, resolveLanguage } from '../state/AppStore';
+import { deviceCache } from '../state/DeviceCacheStore';
 import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, ThemePalette } from '../theme/Palette';
 import { KettuStrings, stringsFor } from '../theme/Strings';
@@ -203,6 +204,7 @@ struct Index {
     const font = this.getUIContext().getFont();
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/source_serif_4.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
+    this.store.deviceCache = deviceCache() ?? null;
     this.syncStatusBar();
     this.syncHostForeground();
     this.syncHostNetwork();
