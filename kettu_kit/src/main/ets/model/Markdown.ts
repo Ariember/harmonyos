@@ -102,23 +102,28 @@ export function parseMarkdown(value: string): MarkdownBlock[] {
 export function splitReply(text: string): string[] {
   if (text.length < 2048) return [text];
   const parts: string[] = [];
-  let segment = '';
+  let start = 0;
   let fence = '';
   let math = false;
-  for (const line of text.split('\n')) {
+  for (let from = 0; from <= text.length;) {
+    const newline = text.indexOf('\n', from);
+    const end = newline < 0 ? text.length : newline;
+    const line = text.slice(from, end);
     const marker = FENCE.exec(line)?.[1];
     if (marker !== undefined) {
       if (fence.length === 0) fence = marker;
       else if (marker[0] === fence[0] && marker.length >= fence.length && /^[ \t]*[`~]+[ \t]*$/.test(line)) fence = '';
     }
-    if (line.trim() === '$$' && fence.length === 0) math = !math;
-    if (segment.length >= 1024 && line.trim().length === 0 && fence.length === 0 && !math) {
-      parts.push(segment);
-      segment = '';
-    } else {
-      segment += (segment.length > 0 ? '\n' : '') + line;
+    const trimmed = line.trim();
+    if (trimmed === '$$' && fence.length === 0) math = !math;
+    if (from - 1 - start >= 1024 && trimmed.length === 0 && fence.length === 0 && !math) {
+      parts.push(text.slice(start, from - 1));
+      start = end + 1;
+    } else if (start === from && line.length === 0) {
+      start = end + 1;
     }
+    from = end + 1;
   }
-  if (segment.length > 0) parts.push(segment);
+  if (start < text.length) parts.push(text.slice(start));
   return parts.length > 0 ? parts : [text];
 }

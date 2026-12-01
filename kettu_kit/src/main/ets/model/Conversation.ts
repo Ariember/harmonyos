@@ -29,14 +29,19 @@ interface ReplyPart {
   markdown: MarkdownBlock[];
 }
 
+interface ParsedReply {
+  text: string;
+  parts: ReplyPart[];
+}
+
 export class ConversationRows {
-  private replies: Map<string, ReplyPart[]> = new Map();
+  private replies: Map<string, ParsedReply> = new Map();
   private previous: Map<string, ConversationRow> = new Map();
   private revision: number = 0;
 
   build(entries: ThreadEntry[]): ConversationRow[] {
     const rows: ConversationRow[] = [];
-    const replies = new Map<string, ReplyPart[]>();
+    const replies = new Map<string, ParsedReply>();
     let work: ConversationRow | undefined;
     for (const entry of entries) {
       if (entry.kind === 'plan') continue;
@@ -50,14 +55,22 @@ export class ConversationRows {
       }
       work = undefined;
       const id = entry.renderId ?? entry.id;
-      if (entry.kind === 'assistant' && (entry.text?.length ?? 0) > 0) {
-        const parts = splitReply(entry.text ?? '').map((text: string, index: number): ReplyPart => {
-          const cached = this.replies.get(id)?.[index];
-          return cached?.text === text ? cached : { text, markdown: parseMarkdown(text) };
-        });
-        replies.set(id, parts);
-        for (let index = 0; index < parts.length; index++) {
-          rows.push({ id: index === 0 ? id : `${id}#${index + 1}`, work: false, entries: [entry], markdown: parts[index].markdown });
+      if (entry.kind === 'assistant' && entry.text) {
+        const cached = this.replies.get(id);
+        const reply: ParsedReply = cached?.text === entry.text ? cached : {
+          text: entry.text,
+          parts: splitReply(entry.text).map((text: string, index: number): ReplyPart => {
+            const part = cached?.parts[index];
+            return part?.text === text ? part : { text, markdown: parseMarkdown(text) };
+          }),
+        };
+        replies.set(id, reply);
+        for (let index = 0; index < reply.parts.length; index++) {
+          const rowId = index === 0 ? id : `${id}#${index + 1}`;
+          const old = this.previous.get(rowId);
+          const markdown = reply.parts[index].markdown;
+          rows.push(old?.entries[0] === entry && old.markdown === markdown ? old :
+            { id: rowId, work: false, entries: [entry], markdown });
         }
       } else {
         if (entry.kind === 'compaction' && rows[rows.length - 1]?.entries[0].kind === 'compaction') rows.pop();
@@ -72,20 +85,28 @@ export class ConversationRows {
     const previous = new Map<string, ConversationRow>();
     for (const row of rows) {
       const old = this.previous.get(row.id);
-      const sameEntries = old !== undefined && row.entries.length === old.entries.length &&
-        row.entries.every((entry: ThreadEntry, index: number): boolean => entry === old.entries[index]);
+      previous.set(row.id, row);
+      if (row === old) continue;
+      if (old === undefined) {
+        row.revision = ++this.revision;
+        continue;
+      }
+      if (row.entries.length === old.entries.length &&
+        row.entries.every((entry: ThreadEntry, index: number): boolean => entry === old.entries[index])) {
+        row.revision = old.revision;
+        continue;
+      }
       const imageSources = row.entries[0].images ?? [];
       const oldImages = old?.entries[0].images ?? [];
       const attachments = row.entries[0].attachments ?? [];
       const oldAttachments = old?.entries[0].attachments ?? [];
-      const sameReply = old !== undefined && row.markdown !== undefined && row.markdown === old.markdown &&
+      const sameReply = row.markdown !== undefined && row.markdown === old.markdown &&
         row.entries[0].kind === old.entries[0].kind && row.entries[0].steered === old.entries[0].steered &&
         attachments.length === oldAttachments.length && attachments.every((attachment: AttachmentRecord, index: number): boolean =>
           attachment.id === oldAttachments[index].id && attachment.name === oldAttachments[index].name) &&
         imageSources.length === oldImages.length && imageSources.every((image: string, index: number): boolean => image === oldImages[index]);
       // ArkUI V1 needs a changed key for replaced content and stable keys for untouched rows.
-      row.revision = sameEntries || sameReply ? old?.revision : ++this.revision;
-      previous.set(row.id, row);
+      row.revision = sameReply ? old.revision : ++this.revision;
     }
     this.previous = previous;
     this.replies = replies;
