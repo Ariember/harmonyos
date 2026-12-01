@@ -348,10 +348,14 @@ export struct ComposerBar {
               .width('100%').textAlign(TextAlign.End).padding({ left: 14, right: 14, bottom: 4 })
               .onTouch((event: TouchEvent): void => this.touchEditor(event));
           }
-          Row({ space: 6 }) {
+          Row({ space: 4 }) {
             this.AttachButton();
             this.ModeChip();
-            this.ModelChip();
+            Row() {
+              this.ModelChip();
+            }
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.End);
             if (this.controls().separateStop) {
               Row() {
                 KettuIcon({ icon: 'stop', iconSize: 13, tint: this.palette.ink3 });
@@ -541,7 +545,7 @@ export struct ComposerBar {
   @Builder
   private ModeChip() {
     if (this.modeOption() !== undefined) {
-      Row({ space: 5 }) {
+      Row({ space: 4 }) {
         KettuIcon({
           icon: modeIconOf(this.modeChipValue(), this.modeChipName()),
           iconSize: 18,
@@ -552,10 +556,11 @@ export struct ComposerBar {
           .fontWeight(FontWeight.Medium)
           .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 90 });
       }
       .constraintSize({ minHeight: 34 })
-      .padding({ left: 8, right: 8 })
+      .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
       .onClick(() => this.onCardToggle('mode'))
@@ -565,7 +570,7 @@ export struct ComposerBar {
 
   @Builder
   private ModelChip() {
-    Row({ space: 6 }) {
+    Row({ space: 4 }) {
       OnlineMark({
         agentId: this.session.agentId,
         agentName: this.session.agentName,
@@ -580,7 +585,7 @@ export struct ComposerBar {
         .fontColor(this.palette.ink)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .constraintSize({ maxWidth: 110 });
+        .flexShrink(1);
       if (this.speedBadge() !== null) {
         Row({ space: 2.5 }) {
           KettuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
@@ -604,9 +609,8 @@ export struct ComposerBar {
       KettuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
     }
     .constraintSize({ minHeight: 34 })
-    .padding({ left: 10, right: 10 })
+    .padding({ left: 4, right: 4 })
     .borderRadius(10)
-    .layoutWeight(1)
     .clip(true)
     .backgroundColor(this.openCard === 'model' ? this.palette.subtle : Color.Transparent)
     .onClick(() => this.onCardToggle('model'))
