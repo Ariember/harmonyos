@@ -25,8 +25,9 @@ import { resolvePalette, ThemePalette } from '../theme/Palette';
 import { KettuStrings, stringsFor } from '../theme/Strings';
 import {
   DividerShowType, HdsBarStyle, HdsNavigation, HdsNavigationTitleMode, HdsTabs, HdsTabsController,
-  SystemMaterialParams, TextStyleMode, hdsMaterial,
+  TextStyleMode,
 } from '@kit.UIDesignKit';
+import { GLASS_MATERIAL } from '../components/PageTitleBar';
 import { KettuIcon } from '../components/KettuIcon';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { ArtifactsTabView } from './ArtifactsTabView';
@@ -65,10 +66,6 @@ function HostMenu(options: HostMenuOptions) {
 
 // Floating dock geometry (Android PhoneFloatingBottomBar: capsule + round compose button).
 const DOCK_HEIGHT: number = 56;
-const GLASS_MATERIAL: SystemMaterialParams = {
-  materialType: hdsMaterial.MaterialType.IMMERSIVE,
-  materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE,
-};
 
 @Entry
 @Component
@@ -270,6 +267,7 @@ struct Index {
         });
       } else if (this.overlayRoute === 'hosts') {
         HostsView({
+          isDark: this.isDark(),
           store: this.store,
           palette: this.palette(),
           strings: this.strings(),
@@ -298,6 +296,7 @@ struct Index {
         });
       } else if (this.overlayRoute === 'settings') {
         SettingsPage({
+          isDark: this.isDark(),
           store: this.store,
           palette: this.palette(),
           strings: this.strings(),
