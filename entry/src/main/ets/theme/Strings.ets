@@ -232,6 +232,59 @@ export interface KettuStrings {
   helpStarred: string;
   helpReportNote: string;
 
+  // Account device list & quick-connect (Kettu for iOS "On your account")
+  acctDevicesTitle: string;
+  acctConnect: string;
+  acctAdded: string;
+  acctRemoteOff: string;
+  acctOffline: string;
+  acctUnreachable: string;
+  pairDiscoveryHint: string;
+  pfSignedOut: string;
+  pfWrongAccount: string;
+  pfHostOffline: string;
+  pfUnreachable: string;
+  pfRejected: string;
+  pfBusy: string;
+  pfCoolingDown: string;
+  pfUpdateClient: string;
+  pfUpdateHost: string;
+  pfOtherAccount: string;
+  pfUnknown: string;
+
+  // Connection settings (Kettu for iOS ConnectionView)
+  connOfficialTitle: string;
+  connOfficialAccountNeeded: string;
+  connOfficialOnNote: string;
+  connOfficialOffNote: string;
+  connNeedsAccountFooter: string;
+  connRelayNodes: string;
+  connTestSpeeds: string;
+  connTesting: string;
+  connAutomatic: string;
+  connAutomaticNote: string;
+  connInUse: string;
+  connStandby: string;
+  connEachComputer: string;
+  connMoveNote: string;
+  connRelaySees: string;
+  connNeverSees: string;
+  connSeesAccount: string;
+  connSeesComputer: string;
+  connSeesWhen: string;
+  connSeesData: string;
+  connNeverSessions: string;
+  connNeverCode: string;
+  connNeverSignIns: string;
+  connNeverAnything: string;
+  connE2eNote: string;
+  connLan: string;
+  connMainRelay: string;
+  connStatusConnected: string;
+  connStatusStandby: string;
+  connStatusUnreachable: string;
+  connReconnecting: string;
+
   // New session composer & menus (Kettu for iOS NewSessionView / ModelMenu / ModeMenu)
   nsDescribeTask: string;
   nsNoComputer: string;
@@ -473,6 +526,57 @@ const EN_STRINGS: KettuStrings = {
   helpReportNote:
     'A report opens GitHub after you confirm what it includes. Starring opens KettuAI/Kettu — sign in to GitHub to leave a star.',
 
+  acctDevicesTitle: 'On your account',
+  acctConnect: 'Connect',
+  acctAdded: 'Added',
+  acctRemoteOff: 'Remote access is off on this computer',
+  acctOffline: 'Offline',
+  acctUnreachable: "The account's computers cannot be reached right now",
+  pairDiscoveryHint: 'Noise IK discovery handshake verified. The owner approves this HarmonyOS device on the computer to finish.',
+  pfSignedOut: 'Sign in again to connect to computers on your account.',
+  pfWrongAccount: 'This computer is signed in to a different account.',
+  pfHostOffline: 'This computer is not online. Start Kettu on it and try again.',
+  pfUnreachable: 'This computer could not be reached. Check the network and try again.',
+  pfRejected: 'The owner did not approve this device on the computer.',
+  pfBusy: 'This computer is busy with another pairing. Try again in a moment.',
+  pfCoolingDown: 'Too many attempts. Wait a little and try again.',
+  pfUpdateClient: 'Update Kettu on this device to connect to this computer.',
+  pfUpdateHost: 'Update Kettu on the computer to connect to it.',
+  pfOtherAccount: 'This computer is paired with another account already.',
+  pfUnknown: 'The connection failed. Please try again.',
+
+  connOfficialTitle: 'Use official Kettu relay',
+  connOfficialAccountNeeded: 'Official Kettu relay',
+  connOfficialOnNote: 'Used when not on your local network',
+  connOfficialOffNote: 'Off: only local network or VPN',
+  connNeedsAccountFooter: 'The official Kettu relay needs a Kettu account. Without one this device reaches your computers on your local network or VPN only.',
+  connRelayNodes: 'Relay nodes',
+  connTestSpeeds: 'Test speeds',
+  connTesting: 'Testing…',
+  connAutomatic: 'Automatic',
+  connAutomaticNote: 'Picks the fastest available path',
+  connInUse: 'In use',
+  connStandby: 'Standing by',
+  connEachComputer: 'Each computer now',
+  connMoveNote: 'Kettu moves between direct and the relay by itself, without a drop.',
+  connRelaySees: 'The relay sees',
+  connNeverSees: 'It never sees',
+  connSeesAccount: 'Your account',
+  connSeesComputer: 'Which computer',
+  connSeesWhen: 'When you connect',
+  connSeesData: 'How much data',
+  connNeverSessions: 'Sessions and prompts',
+  connNeverCode: 'Code and files',
+  connNeverSignIns: 'Sign-ins and keys',
+  connNeverAnything: 'Anything you send',
+  connE2eNote: 'Those are end-to-end encrypted between this device and each computer.',
+  connLan: 'LAN',
+  connMainRelay: 'Main relay',
+  connStatusConnected: 'Connected',
+  connStatusStandby: 'Not in use',
+  connStatusUnreachable: "Can't reach the relay",
+  connReconnecting: 'Connecting…',
+
   nsDescribeTask: 'Describe a task…',
   nsNoComputer: 'No computer',
   nsNoProject: 'No project',
@@ -712,6 +816,57 @@ const ZH_STRINGS: KettuStrings = {
   helpStarred: '已 Star',
   helpReportNote:
     '你确认报告内容后，会打开 GitHub 提交问题。Star 会打开 KettuAI/Kettu，登录 GitHub 后即可点亮。',
+
+  acctDevicesTitle: '账号下的设备',
+  acctConnect: '连接',
+  acctAdded: '已添加',
+  acctRemoteOff: '这台电脑未开启远程访问',
+  acctOffline: '离线',
+  acctUnreachable: '暂时无法获取账号下的设备',
+  pairDiscoveryHint: '已完成 Noise IK 发现握手。请电脑主人在电脑上确认放行这台鸿蒙设备。',
+  pfSignedOut: '请重新登录后再连接账号下的电脑。',
+  pfWrongAccount: '这台电脑登录的是另一个账号。',
+  pfHostOffline: '这台电脑不在线。请在电脑上启动 Kettu 后重试。',
+  pfUnreachable: '无法连接这台电脑。请检查网络后重试。',
+  pfRejected: '电脑主人没有在电脑上批准这台设备。',
+  pfBusy: '这台电脑正在处理另一个配对。请稍后再试。',
+  pfCoolingDown: '尝试次数过多。请稍等片刻再试。',
+  pfUpdateClient: '请更新这台设备上的 Kettu 后再连接。',
+  pfUpdateHost: '请更新电脑上的 Kettu 后再连接。',
+  pfOtherAccount: '这台电脑已与另一个账号配对。',
+  pfUnknown: '连接失败。请重试。',
+
+  connOfficialTitle: '使用官方 Kettu 中继',
+  connOfficialAccountNeeded: '官方 Kettu 中继',
+  connOfficialOnNote: '不在局域网时通过它连接',
+  connOfficialOffNote: '已关闭：仅局域网或 VPN',
+  connNeedsAccountFooter: '官方 Kettu 中继需要 Kettu 账号。不登录账号时，这台设备只能通过局域网或 VPN 连接你的电脑。',
+  connRelayNodes: '中继节点',
+  connTestSpeeds: '测速',
+  connTesting: '测速中…',
+  connAutomatic: '自动',
+  connAutomaticNote: '自动选择最快的可用路径',
+  connInUse: '使用中',
+  connStandby: '待机',
+  connEachComputer: '每台电脑',
+  connMoveNote: 'Kettu 会在直连和中继之间自动切换，连接不会中断。',
+  connRelaySees: '中继能看到',
+  connNeverSees: '它看不到',
+  connSeesAccount: '你的账号',
+  connSeesComputer: '连接哪台电脑',
+  connSeesWhen: '何时连接',
+  connSeesData: '流量大小',
+  connNeverSessions: '会话与提示词',
+  connNeverCode: '代码与文件',
+  connNeverSignIns: '登录与密钥',
+  connNeverAnything: '一切内容',
+  connE2eNote: '这些内容在这台设备与每台电脑之间端到端加密。',
+  connLan: '局域网',
+  connMainRelay: '主中继',
+  connStatusConnected: '已连接',
+  connStatusStandby: '未使用',
+  connStatusUnreachable: '无法连接中继',
+  connReconnecting: '连接中…',
 
   nsDescribeTask: '描述一个任务…',
   nsNoComputer: '无电脑',

@@ -27,7 +27,10 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - Encrypted padded `Channel` framing (256 B .. 65,519 B bucket padding, fragmentation, priority queue, automatic rekeying)
   - Pairing code v1 (direct), v2 (relay), v3 (certificate-pinned relay) encoding/decoding & link parsing
   - Deterministic 6-digit link pairing verification code & account discovery single/group verification codes
+  - Account discovery pairing state machine (pair-commit / nonce / reveal over Noise IK) for quick-connect
   - Relay protocol messages, Ed25519 sign-in challenge verification, host ID derivation, and trusted origin checks
+  - Signed relay region list (Ed25519 verification, monotonic serial), whole-path endpoint ranking, and the `relay.regions` / `relay.prefer` / `relay.own` channel messages
+  - Account client: OAuth PKCE, relay token renewal, `/api/v1/me/clients` merged with cross-region `/v1/hosts` into ranked connect/added/remoteOff/offline rows
   - End-to-end encrypted push envelope seal/open & push tag derivation
   - Multi-language syntax highlighter & streaming thread patch reducer
 - **Design System & Navigation (`entry`)**
@@ -47,6 +50,9 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - iOS-style conversation with Markdown, grouped tools and thoughts, inline image previews, diffs, expandable plan progress, run status, approvals and structured questions.
   - Rounded composer with host-provided model, mode and effort choices, command insertion, context usage, stop, queue editing/removal/immediate send, and reconnect delivery status.
   - Hosts list & status view (direct LAN / relay transport indicators, latency, add/unpair)
+  - Account devices after sign-in: the account's computers (`GET /api/v1/me/clients` merged with relay `/v1/hosts` rows) appear on the Computers page and in onboarding with one-tap quick-connect through the official relay — discovery pairing with the shared 6-digit code, device-level keypair in the Asset Store, then saved as a paired host
+  - `RelayRegionStore` mirrors iOS RelayRegionService: verified signed region list cached with ETag, two-ping round-trip measurement on a foreground cadence, drain handling, `relay.prefer` sent on connect and on every state change, and ranked endpoints feeding `HostConnection` dials. Certificate-pinned regions are excluded until TLS pinning exists.
+  - *Connection* settings screen ported from the iOS ConnectionView: official-relay toggle, selectable relay nodes with live speed testing (automatic or manual choice), per-computer reachability (LAN / relay region / connecting / offline), and the what-the-relay-sees privacy pair
   - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection, About & Support) with Appearance (color mode, text size), Language, About and Help (iOS HelpView: documentation, what's new, report and GitHub star rows) sub pages
 
 ## Session Ownership
@@ -59,7 +65,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
 
 `ConversationRows` groups adjacent tool/thought entries and caches Markdown for completed reply segments. Changed rows receive a new render revision for ArkUI V1, while untouched rows retain their keys and local input state. `SessionDetailPage` retains tool expansion and scroll position, and presents `SessionHeader`, `PlanStrip`, `WorkLine`, `ThreadEntryView`, `RunStatusLine` and `ComposerBar`. Inline code, tool summaries and controls use the shared palette in both themes.
 
-Attachment upload, artifact-file and link-icon disk caches, standby connections, route switching and regional latency selection remain follow-up work. Certificate-pinned relay transport still requires a supported native verification path. Unsupported desktop panels appear as a localized placeholder in the conversation.
+Attachment upload, artifact-file and link-icon disk caches, standby connections, and mid-session route switching remain follow-up work. Certificate-pinned relay transport still requires a supported native verification path. Unsupported desktop panels appear as a localized placeholder in the conversation.
 
 ### Batch 2 — Full Session Workbench & Agents (Planned)
 

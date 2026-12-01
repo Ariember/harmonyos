@@ -70,6 +70,18 @@ export class LiveHost {
     }
   }
 
+  /** Persists a paired host and the private key its connections use, the same
+   * store write `pair` does; account discovery pairing saves its host through it. */
+  static async savePairedHost(host: PairedHost, privateKey: Uint8Array): Promise<void> {
+    const attributes = assetQuery(host.id);
+    attributes.set(asset.Tag.SECRET, privateKey);
+    attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
+    attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
+    attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
+    attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+    await asset.add(attributes);
+  }
+
   async pair(link: string): Promise<PairedHost> {
     const payload = parsePairingLink(link);
     if (payload === null) throw new Error('Invalid pairing link');
@@ -79,13 +91,7 @@ export class LiveHost {
       const connection = this.createConnection(generation);
       const host = await connection.pair(payload, key);
       this.checkActive(generation);
-      const attributes = assetQuery(host.id);
-      attributes.set(asset.Tag.SECRET, key.privateKey);
-      attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, utf8Encode(JSON.stringify(host)));
-      attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
-      attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
-      attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
-      await asset.add(attributes);
+      await LiveHost.savePairedHost(host, key.privateKey);
       this.checkActive(generation);
       return host;
     } catch (error) {
@@ -140,6 +146,11 @@ export class LiveHost {
   async send(rawJson: string, upload?: Uint8Array): Promise<void> {
     if (this.link === null) throw new Error('offline');
     await this.link.send(rawJson, upload);
+  }
+
+  async sendControl(rawJson: string): Promise<void> {
+    if (this.link === null) throw new Error('offline');
+    await this.link.sendControl(rawJson);
   }
 
   setForeground(foreground: boolean): void {

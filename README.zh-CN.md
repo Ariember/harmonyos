@@ -64,8 +64,9 @@ Kettu for HarmonyOS（`sh.kettu.harmonyos`）面向 **HarmonyOS NEXT（API 23 / 
 
 - **端到端认证加密**：`Noise_IK_25519_AESGCM_SHA256` 与 `Noise_IKpsk1_25519_AESGCM_SHA256` 握手与传输加密（`noise-vectors.json`）
 - **填充加密通道**：256 B – 65,519 B 长度分桶填充、大消息分片重组、控制消息高优队列与自动前向保密 rekey
-- **配对与发现**：v1（局域网直连）、v2（中继）、v3（证书固定自建中继）配对码编解码 + 6 位单机/批量校验码（`pair-code-vectors.json`）
-- **中继与加密推送**：中继协议解析、Ed25519 挑战签名校验、可信域名验证（`relay-vectors.json`）以及端到端推送信封拆包（`push-vectors.json`）
+- **配对与发现**：v1（局域网直连）、v2（中继）、v3（证书固定自建中继）配对码编解码 + 6 位单机/批量校验码（`pair-code-vectors.json`），以及账号发现配对状态机（Noise IK 通道上的 pair-commit / nonce / reveal）
+- **中继与加密推送**：中继协议解析、Ed25519 挑战签名校验、可信域名验证（`relay-vectors.json`）、Ed25519 签名校验的区域节点列表与全路径端点评分、`relay.regions` / `relay.prefer` / `relay.own` 通道消息，以及端到端推送信封拆包（`push-vectors.json`）
+- **账号客户端**：OAuth PKCE 登录、令牌刷新与轮换、中继令牌续期，以及 `/api/v1/me/clients` 设备列表与各中继区域 `/v1/hosts` 合并出的 connect / added / remoteOff / offline 排序行
 - **鸿蒙系统适配层**：`@kit.CryptoArchitectureKit` 密码原语适配与 `@kit.NetworkKit` TCP / WebSocket 传输适配
 - **常驻主机连接**支持并行认证拨号、退避重连、协议 v2 续传和请求重放、v3 心跳，以及前后台与网络切换。
 - **会话状态与高亮**：「待你处理」排序 `InboxSort`、多语言代码高亮 `CodeHighlighter`
@@ -75,6 +76,7 @@ Kettu for HarmonyOS（`sh.kettu.harmonyos`）面向 **HarmonyOS NEXT（API 23 / 
 - **视觉与多语言**：1:1 移植自 `KettuAI/ios` 的深浅色语义色彩令牌、7 档字号缩放、中英文即时切换
 - **多端自适应**：手机 4-Tab 底部导航（会话 / Bots / Artifacts / 用量）与平板/折叠屏分栏布局（`>= 720vp`）
 - **账号与聊天**：浏览器登录、保存电脑配对、实时会话列表、新建会话、发送文本和流式回复。
+- **账号设备与官方中继**：登录后账号下的电脑会出现在电脑管理页和引导页中，支持一键通过官方中继快速连接（发现配对，双方核对同一个 6 位码）。「连接」设置页移植自 iOS ConnectionView：官方中继开关、可选中继节点与实时测速、每台电脑当前的连接方式，以及中继能/不能看到什么的隐私说明。
 - **会话体验**参照 iOS 对话流实现 Markdown、工具分组与输出图片预览、计划进度、运行状态、历史分页、审批和结构化问答。圆角输入框支持主机提供的模型与权限模式选项、停止、队列编辑与立即发送，并保存草稿和重连期间的待发送消息。
 - **核心页面**：欢迎引导页（对齐 Kettu 安卓端）、扫码（`@kit.ScanKit`）与链接粘贴配对（含 6 位校验码）、跨电脑聚合「待你处理」收件箱、流式会话详情页（内联权限审批、结构化问答卡片、语法高亮 Diff）、桌面级输入托盘 Composer、电脑管理页、设置页
 

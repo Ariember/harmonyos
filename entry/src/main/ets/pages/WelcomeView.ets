@@ -15,6 +15,7 @@ import { KettuType, MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../t
 import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
 import { OnboardingSnowStage } from '../components/OnboardingSnowStage';
+import { AccountComputersSection } from '../components/AccountComputersSection';
 
 interface AgentTileSpec {
   media: Resource;
@@ -46,6 +47,7 @@ export struct WelcomeView {
   private accountChanged(): void {
     if (this.account.status === 'signedIn') {
       this.store.onboardingStep = 'pair';
+      void this.store.refreshDevices();
     }
   }
 
@@ -479,6 +481,16 @@ export struct WelcomeView {
             .fontColor(this.palette.ink2)
             .width('100%')
             .margin({ top: 8 });
+
+          Column() {
+            AccountComputersSection({
+              store: this.store,
+              palette: this.palette,
+              strings: this.strings,
+            });
+          }
+          .width('100%')
+          .margin({ top: 14 });
 
           Column() {
             KettuButton({

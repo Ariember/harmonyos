@@ -11,6 +11,7 @@ import { accountSession, initializeAccount } from '../state/AccountState';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { relayRegions } from '../state/RelayRegionStore';
 import { setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
@@ -32,6 +33,7 @@ export default class EntryAbility extends UIAbility {
     initializeDeviceCache(this.context.cacheDir);
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
+    relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
     void accountSession.completeSignIn(want.uri ?? '');
     this.syncColorMode(this.context.config);
@@ -49,10 +51,12 @@ export default class EntryAbility extends UIAbility {
     this.syncNetwork();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
     void accountSession.check();
+    relayRegions.setForeground(true);
   }
 
   onBackground(): void {
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, false);
+    relayRegions.setForeground(false);
   }
 
   onDestroy(): void {

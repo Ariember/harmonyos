@@ -1,12 +1,22 @@
 // Reactive root application store coordinating hosts, sessions, threads, pairing, and preferences.
 
 import {
+  AccountComputer,
+  AccountHost,
+  AccountPairing,
+  AccountPairingFailure,
+  AccountPairingStep,
   ArtifactSummary,
   BotSummary,
+  buildHarmonyHello,
+  buildPreferMessage,
   ConversationRow,
   ConversationRows,
+  dialAccountHost,
+  HarmonyTransportDialer,
   HostSummary,
   HostSignal,
+  KnownHostRef,
   PairedHost,
   encodeBase64Url,
   utf8Encode,
@@ -14,6 +24,7 @@ import {
   parsePairingLink,
   QueuedMessage,
   QuestionAnswer,
+  RELAY_REGIONS_FEATURE,
   SessionConfig,
   RELAY_URL,
   SessionSummary,
@@ -22,6 +33,9 @@ import {
   UsagePlanLimit,
 } from '@kettu/kit';
 import { accountSession } from './AccountState';
+import { deviceKey } from './DeviceKey';
+import { refreshAccountComputers } from './AccountComputers';
+import { relayRegions } from './RelayRegionStore';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -66,10 +80,13 @@ export interface PreparedSessionInfo {
 
 export interface PairingFlowState {
   active: boolean;
+  /** link: pairing link or QR scan; account: quick-connect to an account computer. */
+  kind: 'link' | 'account';
   step: 'input' | 'connecting' | 'verifying' | 'paired' | 'error';
   verificationCode: string;
   errorMessage: string;
-
+  /** The account pairing failure, for a kind 'account' error. */
+  failure: string;
 }
 
 interface LiveSessionTarget {
@@ -121,15 +138,19 @@ export class AppStore {
 
   pairing: PairingFlowState = {
     active: false,
+    kind: 'link',
     step: 'input',
     verificationCode: '',
     errorMessage: '',
+    failure: '',
   };
 
   private savedHosts: Map<string, PairedHost> = new Map();
   private connections: Map<string, LiveHost> = new Map();
   private clients: Map<string, HostSessions> = new Map();
   private pendingPair: LiveHost | null = null;
+  private pendingAccountPair: AccountPairing | null = null;
+  private preferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
   private openGeneration: number = 0;
   threadError: string | null = null;
@@ -769,7 +790,9 @@ export class AppStore {
 
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
-    if (!foreground) {
+    if (foreground) {
+      void this.refreshDevices();
+    } else {
       this.flushNewDraft();
       this.deviceCache?.flush();
     }
@@ -794,6 +817,7 @@ export class AppStore {
     this.clients.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
+    this.preferSent.clear();
     this.listError = false;
   }
 
@@ -1009,24 +1033,160 @@ export class AppStore {
 
   openPairingSheet(): void {
     this.closePairingSheet();
-    this.pairing = { active: true, step: 'input', verificationCode: '', errorMessage: '' };
+    this.pairing = { active: true, kind: 'link', step: 'input', verificationCode: '', errorMessage: '', failure: '' };
   }
 
   closePairingSheet(): void {
     const link = this.pendingPair;
     this.pendingPair = null;
     link?.disconnect();
-    this.pairing = { active: false, step: 'input', verificationCode: '', errorMessage: '' };
+    const pairing = this.pendingAccountPair;
+    this.pendingAccountPair = null;
+    pairing?.cancel();
+    this.pairing = { active: false, kind: 'link', step: 'input', verificationCode: '', errorMessage: '', failure: '' };
+  }
+
+  /** Quick-connect to a computer the account lists, through the official relay: the discovery
+   * handshake runs, the sheet shows the shared code, and the owner's approval adds the host. */
+  async pairWithComputer(computer: AccountComputer): Promise<void> {
+    if (computer.state.kind !== 'connect') {
+      return;
+    }
+    this.closePairingSheet();
+    this.pairing = { active: true, kind: 'account', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+    const target: AccountHost = computer.state.host;
+    let pairing: AccountPairing;
+    try {
+      const key = await deviceKey();
+      const model = deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS';
+      pairing = new AccountPairing(target, key, () => buildHarmonyHello(
+        '0.0.1', deviceInfo.osFullName || 'HarmonyOS',
+        { name: this.chosenDeviceName || model, model },
+        accountSession.state.reading?.account.id,
+      ), async () => {
+        return dialAccountHost(target, new HarmonyTransportDialer(), {
+          getRelayToken: async (refused: string): Promise<string | null> =>
+            (await accountSession.relayToken(refused))?.token ?? null,
+        });
+      }, (step: AccountPairingStep): void => {
+        if (this.pendingAccountPair !== pairing) {
+          return;
+        }
+        this.accountPairingStep(pairing, step);
+      });
+    } catch {
+      this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: 'unreachable' };
+      return;
+    }
+    this.pendingAccountPair = pairing;
+    void pairing.run();
+  }
+
+  private accountPairingStep(pairing: AccountPairing, step: AccountPairingStep): void {
+    switch (step.kind) {
+      case 'connecting':
+        this.pairing = { active: true, kind: 'account', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+        break;
+      case 'compare':
+        this.pairing = {
+          active: true, kind: 'account', step: 'verifying', verificationCode: step.code, errorMessage: '',
+          failure: '',
+        };
+        break;
+      case 'failed':
+        if (this.pendingAccountPair === pairing) {
+          this.pendingAccountPair = null;
+        }
+        this.pairing = {
+          active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: step.failure,
+        };
+        break;
+      case 'added':
+        this.pendingAccountPair = null;
+        void this.finishAccountPairing(step.host);
+        break;
+    }
+  }
+
+  private async finishAccountPairing(host: PairedHost): Promise<void> {
+    try {
+      const key = await deviceKey();
+      await LiveHost.savePairedHost(host, key.privateKey);
+    } catch {
+      this.pairing = {
+        active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: 'void',
+      };
+      return;
+    }
+    const existing = this.connections.get(host.id);
+    this.connections.delete(host.id);
+    existing?.disconnect();
+    this.clients.get(host.id)?.close();
+    this.clients.delete(host.id);
+    this.savedHosts.set(host.id, host);
+    this.showHost(host, 'connecting');
+    await this.reconnect(host.id);
+    this.finishOnboarding();
+    this.closePairingSheet();
+    void this.refreshDevices();
+  }
+
+  /** The computers of the account, refreshed with this device's paired hosts for the merge. */
+  async refreshDevices(): Promise<void> {
+    const known: KnownHostRef[] = [];
+    for (const host of this.savedHosts.values()) {
+      const ref: KnownHostRef = {
+        id: host.id, publicKey: host.hostKey, name: host.name, platform: host.platform,
+      };
+      if (host.account !== undefined) {
+        ref.account = host.account;
+      }
+      known.push(ref);
+    }
+    await refreshAccountComputers(known);
+  }
+
+  /** `relay.prefer` for one connected host, resent only when its content changes. */
+  private async syncRelayPrefer(id: string): Promise<void> {
+    const link = this.connections.get(id);
+    const signed = relayRegions.signedList();
+    if (link === undefined || signed === null) {
+      return;
+    }
+    if (accountSession.state.status !== 'signedIn') {
+      return;
+    }
+    const regions = relayRegions.preferredRegions();
+    const tag = JSON.stringify([regions, signed.payload]);
+    if (this.preferSent.get(id) === tag) {
+      return;
+    }
+    // A prefer goes only while the device holds a valid relay token.
+    if ((await accountSession.relayToken()) === null) {
+      return;
+    }
+    try {
+      await link.sendControl(JSON.stringify(buildPreferMessage(regions, signed)));
+      if (this.connections.get(id) === link) {
+        this.preferSent.set(id, tag);
+      }
+    } catch {
+      // A prefer that never sent is retried at the next change or reconnect.
+    }
   }
   private hostSummary(host: PairedHost, connection: HostConnectionKind, signal: HostSignal, reason?: string): HostSummary {
     const previous = this.hosts.find((row: HostSummary): boolean => row.id === host.id);
-    return {
+    const summary: HostSummary = {
       id: host.id, name: host.name, version: host.version,
       platform: host.platform === 'darwin' ? 'darwin' : host.platform === 'win32' ? 'win32' : 'linux',
       connection, signal, connectionReason: reason, latencyMs: null, addresses: host.addresses.map((address) => address.host),
       activeSessions: 0, needsYouCount: 0, pairedAt: previous?.pairedAt ?? Date.now(),
       restoredAt: signal === 'connected' && previous?.signal === 'reconnecting' ? Date.now() : previous?.restoredAt,
     };
+    if (connection === 'relay' && host.lastRelay !== undefined) {
+      summary.relayOrigin = host.lastRelay;
+    }
+    return summary;
   }
 
   private showHost(host: PairedHost, signal: HostSignal, reason?: string): void {
@@ -1045,6 +1205,17 @@ export class AppStore {
       onReceive: (raw: string): void => {
         if (this.connections.get(id) !== link) return;
         const value = JSON.parse(raw) as Record<string, Object>;
+        if (value['type'] === 'relay.regions') {
+          const relayHostId = this.savedHosts.get(id)?.relay?.id;
+          if (relayHostId !== undefined) {
+            void relayRegions.adoptHostRegions(relayHostId, value).then((): void => {
+              if (this.connections.get(id) === link) {
+                void this.syncRelayPrefer(id);
+              }
+            });
+          }
+          return;
+        }
         const active = this.activeSessionId;
         if (value['type'] === 'resync' && active?.startsWith(id + '/') && this.readySession === active) {
           this.readySession = null;
@@ -1056,6 +1227,7 @@ export class AppStore {
       onDisconnect: (): void => {
         if (this.connections.get(id) !== link) { return; }
         this.connections.delete(id);
+        this.preferSent.delete(id);
         this.clients.get(id)?.close();
         this.clients.delete(id);
         const host = this.savedHosts.get(id);
@@ -1074,7 +1246,7 @@ export class AppStore {
       },
       onVerificationCode: (code: string): void => {
         if (this.pendingPair === link) {
-          this.pairing = { active: true, step: 'verifying', verificationCode: code, errorMessage: '' };
+          this.pairing = { active: true, kind: 'link', step: 'verifying', verificationCode: code, errorMessage: '', failure: '' };
         }
       },
     };
@@ -1082,7 +1254,19 @@ export class AppStore {
       appVersion: '0.0.1', osVersion: deviceInfo.osFullName || 'HarmonyOS',
       device: { name: this.chosenDeviceName || model, model },
       account: accountSession.state.reading?.account.id,
-      getRelayToken: async (): Promise<string | null> => (await accountSession.relayToken())?.token ?? null,
+      features: [RELAY_REGIONS_FEATURE],
+      getRelayToken: async (refused?: string): Promise<string | null> =>
+        (await accountSession.relayToken(refused ?? ''))?.token ?? null,
+      resolveRelayEndpoints: (relay) => {
+        const endpoints = relayRegions.resolveEndpoints(relay, accountSession.state.status === 'signedIn');
+        // A computer's own relay is not an official one: it keeps working with the official
+        // relay off and without an account, in the position it always had.
+        if (relay.own !== undefined && relay.own.pin === undefined && !endpoints.includes(relay.own.url)) {
+          endpoints.unshift(relay.own.url);
+        }
+        return endpoints;
+      },
+      onRelayDrain: (origin: string): void => relayRegions.noteDrain(origin),
     }, callbacks);
     link.setForeground(this.foreground);
     link.networkChanged(this.cellularOnly);
@@ -1095,6 +1279,8 @@ export class AppStore {
     this.savedHosts.set(host.id, host);
     client.wire.identify(host.name, deviceId, resumed);
     this.showHost(host, 'connected');
+    void this.syncRelayPrefer(host.id);
+    void this.refreshDevices();
     this.releaseAttachments(host.id);
     this.attachmentDrafts.forEach((box: AttachmentDraft, draftId: string): void => {
       if (box.hostId === host.id) void box.confirm().catch((): void => { this.issue(draftId, 'draft'); });
@@ -1126,6 +1312,14 @@ export class AppStore {
 
   async restoreHosts(): Promise<void> {
     const generation = this.hostGeneration;
+    // Region or timing changes resend `relay.prefer` to every connected host.
+    if (relayRegions.onStateChange === null) {
+      relayRegions.onStateChange = (): void => {
+        for (const id of Array.from(this.connections.keys())) {
+          void this.syncRelayPrefer(id);
+        }
+      };
+    }
     try {
       const hosts = await LiveHost.loadPairedHosts();
       if (generation !== this.hostGeneration) { return; }
@@ -1168,13 +1362,13 @@ export class AppStore {
     this.closePairingSheet();
     const parsed = parsePairingLink(rawLink.trim());
     if (!parsed) {
-      this.pairing = { active: true, step: 'error', verificationCode: '', errorMessage: 'invalid_link' };
+      this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'invalid_link', failure: '' };
       return false;
     }
     const id = encodeBase64Url(parsed.hostKey);
     const link = this.newLink(id);
     this.pendingPair = link;
-    this.pairing = { active: true, step: 'connecting', verificationCode: '', errorMessage: '' };
+    this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     try {
       const host = await link.pair(rawLink.trim());
       if (this.pendingPair !== link) { return false; }
@@ -1194,15 +1388,19 @@ export class AppStore {
     } catch {
       if (this.pendingPair === link) {
         this.pendingPair = null;
-        this.pairing = { active: true, step: 'error', verificationCode: '', errorMessage: 'connection' };
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
       }
       return false;
     }
   }
 
   confirmPairing(): void {
+    if (this.pairing.kind === 'account') {
+      void this.pendingAccountPair?.confirm(true);
+      return;
+    }
     this.pendingPair?.confirmPairing(true);
-    this.pairing = { active: true, step: 'connecting', verificationCode: '', errorMessage: '' };
+    this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
   }
 
   async removeHost(hostId: string): Promise<void> {

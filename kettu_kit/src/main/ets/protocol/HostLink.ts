@@ -69,6 +69,15 @@ export class HostLink {
     return this.welcomed && this.connection?.carriesBytes === true;
   }
 
+  /** A fire-and-forget channel message with no request lifecycle (e.g. `relay.prefer`).
+   * Nothing is retransmitted across reconnects; the caller decides when to resend. */
+  async sendControl(raw: string): Promise<void> {
+    const message = JSON.parse(raw) as Record<string, unknown>;
+    if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host message');
+    if (!this.welcomed || this.connection === null) throw new Error('offline');
+    await this.connection.send(raw);
+  }
+
   async send(raw: string, upload?: Uint8Array): Promise<void> {
     const message = JSON.parse(raw) as Record<string, unknown>;
     if (message === null || typeof message !== 'object' || Array.isArray(message)) throw new Error('Invalid host request');

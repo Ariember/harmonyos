@@ -64,8 +64,9 @@ Pure ArkTS-compatible library with zero Node.js or browser-only globals, tested 
 
 - **End-to-end encryption**: `Noise_IK_25519_AESGCM_SHA256` and `Noise_IKpsk1_25519_AESGCM_SHA256` handshakes & transport ciphers (`noise-vectors.json`)
 - **Padded encrypted channel**: 256 B – 65,519 B bucket padding, multi-frame fragmentation, priority control queue, and forward-secret rekeying
-- **Pairing & discovery**: v1 (direct LAN), v2 (relay), and v3 (certificate-pinned relay) QR/link payload codecs + deterministic 6-digit single/group verification codes (`pair-code-vectors.json`)
-- **Relay & push**: Relay protocol parsers, Ed25519 challenge signatures, trusted-origin checks (`relay-vectors.json`), and E2EE push envelope decryption (`push-vectors.json`)
+- **Pairing & discovery**: v1 (direct LAN), v2 (relay), and v3 (certificate-pinned relay) QR/link payload codecs + deterministic 6-digit single/group verification codes (`pair-code-vectors.json`), plus the account discovery pairing state machine (pair-commit/nonce/reveal over Noise IK)
+- **Relay & push**: Relay protocol parsers, Ed25519 challenge signatures, trusted-origin checks (`relay-vectors.json`), the signed region list with Ed25519 verification and whole-path endpoint ranking, the `relay.regions` / `relay.prefer` / `relay.own` channel messages, and E2EE push envelope decryption (`push-vectors.json`)
+- **Account client**: OAuth PKCE sign-in, token refresh and rotation, relay token renewal, and the `/api/v1/me/clients` device list merged with `/v1/hosts` across relay regions into ranked connect/added/remoteOff/offline rows
 - **HarmonyOS runtime adapters**: `@kit.CryptoArchitectureKit` crypto provider and `@kit.NetworkKit` direct TCP / relay WebSocket transport
 - **Persistent host links** support parallel authenticated routes, reconnect backoff, protocol v2 resume and request replay, v3 heartbeats, and foreground/network changes.
 - **State & rendering helpers**: Needs-You `InboxSort`, multi-language `CodeHighlighter`
@@ -75,6 +76,7 @@ Pure ArkTS-compatible library with zero Node.js or browser-only globals, tested 
 - **Design system**: 1:1 port of Kettu's light & dark semantic palette from `KettuAI/ios`, 7 scalable text sizes, and instant English / Simplified Chinese switching
 - **Adaptive layout**: Phone 4-tab shell (`Sessions`, `Bots`, `Artifacts`, `Usage`) and tablet / foldable split-pane mode (`>= 720vp`)
 - **Account and chat**: Browser sign-in, saved computer pairings, live session lists, session creation, text messaging and streamed replies.
+- **Account devices & official relay**: after sign-in the account's computers show on the Computers page and in onboarding with one-tap quick-connect through the official relay (discovery pairing with the shared 6-digit code). The Connection settings screen ports the iOS ConnectionView: the official-relay toggle, selectable relay nodes with live speed testing, how each computer is reached now, and what the relay can and cannot see.
 - **Session experience** follows the iOS conversation flow with Markdown, grouped tool output and image previews, plan progress, live run status, history paging, approvals and structured answers. The rounded composer supports host-provided model and mode choices, stop, queue editing and immediate send, plus saved drafts and messages held during reconnection.
 - **Core screens**: Welcome onboarding (matching Kettu for Android), QR (`@kit.ScanKit`) & pairing link sheet with 6-digit code confirmation, multi-computer Needs-You Inbox, live Session Thread (inline permission approvals, structured agent questions, syntax-highlighted diffs), desktop-grade Composer, Computers management, Settings
 
