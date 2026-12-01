@@ -1,0 +1,121 @@
+import { usageLimitsLength, usageLimitsScope } from './UsageLimitsModel';
+import type { UsageLimitsBalance, UsageLimitsFullest, UsageLimitsWindow } from './UsageLimitsModel';
+
+export function usageLimitsText(language: string, en: string, zh: string): string {
+  return language === 'zh-CN' ? zh : en;
+}
+
+export function usageLimitsDuration(milliseconds: number, language: string): string {
+  const minutes = Math.max(1, Math.ceil(milliseconds / 60000));
+  if (minutes < 60) return usageLimitsText(language, `${minutes}m`, `${minutes} 分钟`);
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return usageLimitsText(language, `${hours}h ${minutes % 60}m`, `${hours} 小时 ${minutes % 60} 分钟`);
+  const days = Math.floor(hours / 24);
+  return usageLimitsText(language, `${days}d ${hours % 24}h`, `${days} 天 ${hours % 24} 小时`);
+}
+
+export function usageLimitsDate(at: number, language: string): string {
+  const date = new Date(at);
+  return date.toLocaleString(language === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+}
+
+/** Card clocks omit the day period, whose full form remains on the account page. */
+export function usageLimitsClock(at: number, language: string): string {
+  const date = new Date(at);
+  if (language === 'zh-CN') return `${date.getHours().toString().padStart(2, '0')}:${date.getMinutes().toString().padStart(2, '0')}`;
+  return date.toLocaleTimeString('en-US', {
+    hour: 'numeric', minute: '2-digit',
+  }).replace(/\s*[AP]M$/i, '');
+}
+
+export function usageLimitsResetShort(at: number, now: number, language: string): string {
+  const date = new Date(at);
+  const today = new Date(now);
+  // Compare local calendar days so a daylight-saving change keeps the same weekday cutoff.
+  const days = (Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) -
+    Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000;
+  if (days === 0) return usageLimitsClock(at, language);
+  if (days > 0 && days < 7 && language === 'zh-CN') {
+    return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][date.getDay()];
+  }
+  const locale = language === 'zh-CN' ? 'zh-CN' : 'en-US';
+  return days > 0 && days < 7 ? date.toLocaleDateString(locale, { weekday: 'short' }) :
+    date.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+}
+
+export function usageLimitsShortName(limit: UsageLimitsWindow, language: string): string {
+  const length = usageLimitsLength(limit.window);
+  if (limit.window === 'annual') return usageLimitsText(language, '1y', '1年');
+  if (length === null || length < 60000) return limit.label.split(' · ').slice(-1)[0];
+  const minutes = length / 60000;
+  if (minutes % 1440 === 0) return usageLimitsText(language, `${minutes / 1440}d`, `${minutes / 1440}天`);
+  if (minutes % 60 === 0) return usageLimitsText(language, `${minutes / 60}h`, `${minutes / 60}小时`);
+  return usageLimitsText(language, `${minutes}m`, `${minutes}分钟`);
+}
+
+export function usageLimitsWindowName(limit: UsageLimitsWindow, language: string): string {
+  const scope = usageLimitsScope(limit);
+  const length = usageLimitsLength(limit.window);
+  if (scope !== null) return `${usageLimitsShortName(limit, language)} · ${scope}`;
+  if (length === 604800000) return usageLimitsText(language, 'Weekly', '每周');
+  if (length === 18000000) return usageLimitsText(language, '5 hours', '5 小时');
+  if (limit.window === 'monthly') return usageLimitsText(language, 'Monthly', '每月');
+  if (limit.window === 'annual') return usageLimitsText(language, 'Annual', '每年');
+  return limit.label;
+}
+
+export function usageLimitsFullestLine(fullest: UsageLimitsFullest | null, language: string): string {
+  if (fullest === null) return '';
+  const share = usageLimitsFullestShare(fullest, language);
+  return usageLimitsText(language, `${fullest.title} is at ${share}`, `${fullest.title} 已用${share}`);
+}
+
+export function usageLimitsFullestShare(fullest: UsageLimitsFullest, language: string): string {
+  const limit = fullest.window.limit;
+  const percent = fullest.window.reached ? 100 : fullest.window.percent;
+  const scope = usageLimitsScope(limit);
+  const name = usageLimitsWindowName(limit, language);
+  if (language === 'zh-CN') return `${name}限额的 ${percent}%`;
+  const length = usageLimitsLength(limit.window);
+  let period = `${name} window`;
+  if (length === 604800000) period = scope === null ? 'week' : `${scope} week`;
+  else if (length === 18000000) period = scope === null ? '5 hours' : `${scope} 5 hours`;
+  else if (limit.window === 'monthly') period = 'month';
+  else if (limit.window === 'annual') period = 'year';
+  return `${percent}% of its ${period}`;
+}
+
+export function usageLimitsMoney(balance: UsageLimitsBalance, language: string): string {
+  const code = balance.currency.trim();
+  const locale = language === 'zh-CN' ? 'zh-CN' : 'en-US';
+  if (/^[A-Z]{3}$/.test(code)) {
+    return balance.amount.toLocaleString(locale, { style: 'currency', currency: code, maximumFractionDigits: 2 });
+  }
+  return `${balance.amount.toLocaleString(locale, { maximumFractionDigits: 2 })}${code ? ` ${code}` : ''}`;
+}
+
+export function usageLimitsBalanceTotals(balances: UsageLimitsBalance[]): UsageLimitsBalance[] {
+  const totals: UsageLimitsBalance[] = [];
+  for (const balance of balances) {
+    const total = totals.find(item => item.currency === balance.currency);
+    if (total) total.amount += balance.amount;
+    else totals.push({ label: balance.label, currency: balance.currency, amount: balance.amount });
+  }
+  return totals;
+}
+
+export function usageLimitsResetError(code: string, language: string): string {
+  if (code === 'sign-in-expired') return usageLimitsText(language,
+    'The sign-in has expired. Run Codex once so it renews it.', '登录已过期。请在电脑上运行一次 Codex 以续期。');
+  if (code === 'details') return usageLimitsText(language, "Couldn't read when the resets run out.", '无法读取重置次数的到期时间。');
+  return usageLimitsText(language, "Couldn't read the resets; these are from the last read.", '无法读取重置次数，当前显示上次读取的结果。');
+}
+
+export function usageLimitsSpendError(code: string, title: string, language: string): string {
+  if (code === 'nothing_to_reset') return usageLimitsText(language, `${title} had nothing to reset.`, `${title} 没有需要重置的用量。`);
+  if (code === 'no_credit') return usageLimitsText(language, 'That reset is no longer available.', '该重置次数已不可用。');
+  if (code === 'already_redeemed') return usageLimitsText(language, 'That reset was already used.', '该重置次数已使用。');
+  return usageLimitsText(language, 'The reset was not used.', '未使用重置次数。');
+}

@@ -45,6 +45,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - First-run onboarding ported 1:1 from Kettu for Android `WelcomeScreen` (snow stage, fox and agent tiles, language pill, Sign in / Continue without an account, then *Pair your computer* with QR scan and pasted link) + Pairing sheet with 6-digit verification code display. Browser sign-in uses the mobile OAuth PKCE flow. HarmonyOS Asset Store holds paired-device keys and the encryption key for saved account credentials.
   - The phone shell uses HdsNavigation for account, computer scope, Overview and Search. HdsTabs renders the floating tab bar and compose button with the system immersive material at the device-adaptive level.
   - Overview screen ported from Kettu for Android `OverviewScreen` / iOS Overview: cross-computer work items classified into Needs you / Ready to deliver / Running / Stopped buckets, presented in three switchable modes — Inbox (folded running/stopped groups), Flow (status filter chips, plan step marks and report previews) and Timeline (a shared two-hour clock with per-item activity bars) — behind the top-bar grid button
+  - The Usage tab reads totals, summaries, sync status and agent plan limits from the selected hosts. Hourly and calendar-day buckets use local time. Agent, model and project breakdowns share the selected range, while the activity calendar covers the past year.
   - Multi-computer Sessions home ported from `HomeScreen` (greeting and status line, Bots card, `Needs you` / Running / Recent groups with sticky headers, host filter, search)
   - Shared iOS/Android host RPC for the session list, watch/open/snapshot/page, streaming patches, prompt, queue, cancellation, permissions and configuration. The new-session form selects a connected computer, an installed agent and an optional project path.
   - iOS-style conversation with Markdown, grouped tools and thoughts, inline image previews, diffs, expandable plan progress, run status, approvals and structured questions.
@@ -80,7 +81,6 @@ Attachment upload, artifact-file and link-icon disk caches remain follow-up work
 
 - Artifact viewer comments, version history, exports and interactive canvas editing
 - **Routines** schedule editor & run history
-- Full **Usage** analytics (heatmaps, daily cost bars, token breakdown, subscription limit rings)
 - Huawei **Push Kit** end-to-end encrypted notifications with lock-screen quick approvals
 - **FormExtensionAbility** home screen widgets (Waiting Requests & Plan Limits)
 - **ShareExtensionAbility** share-to-session target & biometric app lock (`@kit.UserAuthenticationKit`)
