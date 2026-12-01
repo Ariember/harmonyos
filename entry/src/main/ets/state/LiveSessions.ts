@@ -1,5 +1,5 @@
 import type {
-  AgentQuestion, AttachmentRecord, ConfigChoice, DiffFile, DiffLine, PermissionOption, PlanStep, QuestionAnswer, QuestionChoice,
+  AgentQuestion, ArtifactSummary, AttachmentRecord, ConfigChoice, DiffFile, DiffLine, PermissionOption, PlanStep, QuestionAnswer, QuestionChoice,
   QuestionPrompt, QuestionResult, QueuedMessage, SessionCommand, SessionConfig, SessionStatus, SessionSummary, SessionThread,
   ThreadEntry, ToolKind,
 } from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
@@ -38,7 +38,38 @@ export interface LiveSessionError {
   sessionId?: string;
 }
 
+export interface ArtifactFile {
+  path: string;
+  type: string;
+}
+export interface ArtifactContent {
+  html: string;
+  files: ArtifactFile[];
+}
+
+export interface PublishedArtifactMark {
+  id: string;
+  access: 'code' | 'public';
+}
+
+function publishedMarks(status: unknown): PublishedArtifactMark[] {
+  const marks: PublishedArtifactMark[] = [];
+  for (const value of array(object(status).published ?? [])) {
+    const page = optionalObject(value);
+    if (page && text(page.id) && (page.access === 'code' || page.access === 'public' || page.access === undefined)) {
+      marks.push({ id: text(page.id), access: page.access === 'code' ? 'code' : 'public' });
+    }
+  }
+  return marks;
+}
+
 export interface LiveSessionUpdate {
+  publishes?: boolean;
+  publishedMarks?: PublishedArtifactMark[];
+  artifacts?: ArtifactSummary[];
+  artifactContent?: ArtifactContent;
+  artifactBytes?: string;
+  artifactsChanged?: boolean;
   sessions?: SessionSummary[];
   summary?: SessionSummary;
   thread?: SessionThread;
@@ -438,6 +469,25 @@ export class LiveSessions {
   // Summary/removal events are sent by the host connection without a separate subscribe RPC.
   listSessions(): LiveSessionRequest { return this.request('sessions.list'); }
 
+  hostInfo(): LiveSessionRequest { return this.request('host.info'); }
+  sharingStatus(): LiveSessionRequest { return this.request('sharing.status'); }
+
+  listArtifacts(deleted: boolean = false): LiveSessionRequest {
+    return this.request('artifacts.list', deleted ? { deleted: true } : {});
+  }
+
+  readArtifact(id: string, version: number): LiveSessionRequest {
+    return this.request('artifacts.read', { id, version });
+  }
+
+  artifactFile(id: string, version: number, path: string): LiveSessionRequest {
+    return this.request('artifacts.file', { id, version, path });
+  }
+
+  changeArtifact(id: string, method: 'rename' | 'delete' | 'undelete', title?: string): LiveSessionRequest {
+    return this.request('artifacts.' + method, title === undefined ? { id } : { id, title });
+  }
+
   listAgents(): LiveSessionRequest { return this.request('agents.list'); }
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
@@ -635,6 +685,8 @@ export class LiveSessions {
         return update;
       }
       const event = raw.type === 'event' ? object(raw.event) : raw;
+      if (event.type === 'sharing.changed') return { publishedMarks: publishedMarks(event.status) };
+      if (event.type === 'artifacts.changed') return { artifactsChanged: true };
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         this.applyListEvent(this.summaries, event);
         for (const pending of this.pending.values()) {
@@ -683,6 +735,37 @@ export class LiveSessions {
 
   private response(pending: PendingRequest, result: unknown): LiveSessionUpdate {
     const request = pending.request;
+    if (request.method === 'host.info') return { publishes: object(result).sharing === true };
+    if (request.method === 'sharing.status') return { publishedMarks: publishedMarks(result) };
+    if (request.method === 'artifacts.list') {
+      const artifacts: ArtifactSummary[] = [];
+      for (const value of array(result)) {
+        const row = optionalObject(value);
+        if (!row || !text(row.id) || typeof row.title !== 'string' || typeof row.project !== 'string' ||
+          typeof row.version !== 'number' || !Number.isSafeInteger(row.version) || row.version < 1 ||
+          typeof row.updatedAt !== 'number' || !Number.isFinite(row.updatedAt)) continue;
+        artifacts.push({ id: text(row.id), title: row.title, hostId: this.hostId, hostName: this.hostName,
+          sessionId: text(row.sessionId), project: row.scratch === true ? '' : row.project,
+          version: row.version, updatedAt: row.updatedAt, writing: Array.isArray(row.editing) && row.editing.length > 0,
+          kind: row.type === 'document' || row.type === 'slides' ? row.type :
+            row.canvas === true || number(row.pages) >= 2 ? 'canvas' : 'page' });
+      }
+      return { artifacts };
+    }
+    if (request.method === 'artifacts.read') {
+      const row = object(result);
+      if (row.version !== request.params.version || typeof row.html !== 'string') throw new Error('Invalid artifact version');
+      const files = array(row.files ?? []).map((value: unknown): ArtifactFile => {
+        const file = object(value);
+        return { path: identifier(file.path), type: identifier(file.type).split(';')[0] };
+      });
+      return { artifactContent: { html: row.html, files } };
+    }
+    if (request.method === 'artifacts.file') {
+      const bytes = object(result).bytes;
+      if (typeof bytes !== 'string') throw new Error('Invalid artifact file');
+      return { artifactBytes: bytes };
+    }
     if (request.method === 'attachments.add') return { attachment: attachmentRecord(result) };
     if (request.method === 'attachments.held') return { heldAttachments: array(result).map(identifier) };
     if (request.method === 'sessions.list') {

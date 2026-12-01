@@ -45,7 +45,7 @@ export class HostSessions {
       this.updates.delete(id);
       this.updates.set(id, update);
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
-    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined) {
+    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined || update.artifactsChanged || update.publishedMarks !== undefined) {
       this.flush();
       this.publish(update);
     }

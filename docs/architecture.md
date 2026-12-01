@@ -65,6 +65,8 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
 
 `ConversationRows` groups adjacent tool/thought entries and caches Markdown for completed reply segments. Changed rows receive a new render revision for ArkUI V1, while untouched rows retain their keys and local input state. `SessionDetailPage` retains tool expansion and scroll position, and presents `SessionHeader`, `PlanStrip`, `WorkLine`, `ThreadEntryView`, `RunStatusLine` and `ComposerBar`. Inline code, tool summaries and controls use the shared palette in both themes.
 
+The Artifacts tab reads each connected host’s active and recently deleted lists and refreshes them on `artifacts.changed`. Cached lists survive disconnection. Cards read the listed version and its files on demand, show a blurred paper placeholder during loading, and take a local thumbnail in ArkWeb. The read-only viewer runs local page scripts under a sandbox policy, serves only that version’s declared resources, and blocks external navigation, peer connections and network access.
+
 Attachment upload, artifact-file and link-icon disk caches remain follow-up work. Unsupported desktop panels appear as a localized placeholder in the conversation.
 
 ### Batch 2 — Full Session Workbench & Agents (Planned)
@@ -76,7 +78,7 @@ Attachment upload, artifact-file and link-icon disk caches remain follow-up work
 
 ### Batch 3 — Deep HarmonyOS Integration (Planned)
 
-- Sandboxed **Artifacts** viewer & canvas powered by `@kit.ArkWeb`
+- Artifact viewer comments, version history, exports and interactive canvas editing
 - **Routines** schedule editor & run history
 - Full **Usage** analytics (heatmaps, daily cost bars, token breakdown, subscription limit rings)
 - Huawei **Push Kit** end-to-end encrypted notifications with lock-screen quick approvals
