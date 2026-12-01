@@ -35,6 +35,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - Scalable typography ramp (`KettuType`, bundled Source Serif 4 & JetBrains Mono) & instant English / Simplified Chinese / follow-system localization
   - Hugeicons stroke icons (`KettuIcon`, drawn with `Path2D`) and agent marks generated from Kettu for Android by `tools/generate-android-assets.mjs`
   - Edge-to-edge window: `EntryAbility` publishes the status / navigation bar insets to `AppStorage`, the onboarding draws under the status bar and other pages pad themselves
+  - Animated launch splash (`LaunchSplash`): the start window icon is the bare fox head on transparency (`start_window_icon`, dark-aware ground via `resources/dark`); the splash picks the fox up at the window's measured geometry and settles it in place (motion as continuity), blooms radial washes, raises the serif wordmark, then flies the fox onto the exact frame of the onboarding snow-stage fox when the first-run welcome renders beneath — the unmount is pixel-identical — or dissolves it upward on repeat launches
   - Adaptive phone 4-tab shell (`Sessions`, `Bots`, `Artifacts`, `Usage`) + floating New Session action, matching `ios/Kettu/Main/MainView.swift`
   - Tablet/foldable split layout (`>= 720vp` width)
 - **Core Workflows (`entry`)**
@@ -46,7 +47,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - iOS-style conversation with Markdown, grouped tools and thoughts, inline image previews, diffs, expandable plan progress, run status, approvals and structured questions.
   - Rounded composer with host-provided model, mode and effort choices, command insertion, context usage, stop, queue editing/removal/immediate send, and reconnect delivery status.
   - Hosts list & status view (direct LAN / relay transport indicators, latency, add/unpair)
-  - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection, About & Support) with Appearance (color mode, text size) and Language sub pages
+  - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection, About & Support) with Appearance (color mode, text size), Language, About and Help (iOS HelpView: documentation, what's new, report and GitHub star rows) sub pages
 
 ## Session Ownership
 
@@ -54,11 +55,11 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
 
 `LiveHost` binds the protocol to HarmonyOS transport, compression and Asset Store. `HostSessions` associates replies with callers and publishes streaming updates once per 16 ms frame. `LiveSessions` owns raw snapshots, patch sequence checks, missing-range recovery, older-page merging, queue IDs and configuration. `OptimisticSend` reconciles local text bubbles with the matching device's host echoes while retaining their render IDs.
 
-`AppStore` coordinates session selection, actions and draft delivery. It assigns `activeThread`, `activeSummary`, `activeHost` and conversation rows directly for ArkUI V1 observation. `DraftStore` serializes local preferences writes for per-session text and held messages. Held messages drain in order after the active session reconnects in the foreground. The sender persists an in-flight marker before each call. After a restart, messages with uncertain delivery return to the draft with a prompt to check the conversation. Failed sends restore editable text and expose an error.
+`AppStore` coordinates session selection, actions and draft delivery. It assigns `activeThread`, `activeSummary`, `activeHost` and conversation rows directly for ArkUI V1 observation. `DraftStore` serializes local preferences writes for per-session text and held messages. Held messages drain in order after the active session reconnects in the foreground. The sender persists an in-flight marker before each call. After a restart, messages with uncertain delivery return to the draft with a prompt to check the conversation. Failed sends restore editable text and expose an error. `DeviceCache` mirrors Kettu for iOS: a debounced disk cache of each host's session list and recent threads under the entry cache directory, so lists and an offline host's last conversations render before any host answers. The **Storage** settings screen measures it next to the artifact-file and link-icon cache roots and clears each part.
 
 `ConversationRows` groups adjacent tool/thought entries and caches Markdown for completed reply segments. Changed rows receive a new render revision for ArkUI V1, while untouched rows retain their keys and local input state. `SessionDetailPage` retains tool expansion and scroll position, and presents `SessionHeader`, `PlanStrip`, `WorkLine`, `ThreadEntryView`, `RunStatusLine` and `ComposerBar`. Inline code, tool summaries and controls use the shared palette in both themes.
 
-Attachment upload, persistent conversation snapshots, standby connections, route switching and regional latency selection remain follow-up work. Certificate-pinned relay transport still requires a supported native verification path. Unsupported desktop panels appear as a localized placeholder in the conversation.
+Attachment upload, artifact-file and link-icon disk caches, standby connections, route switching and regional latency selection remain follow-up work. Certificate-pinned relay transport still requires a supported native verification path. Unsupported desktop panels appear as a localized placeholder in the conversation.
 
 ### Batch 2 — Full Session Workbench & Agents (Planned)
 

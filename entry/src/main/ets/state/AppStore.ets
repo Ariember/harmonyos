@@ -38,6 +38,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
 import type { HeldMessage, SessionDraft } from './DraftStore';
 import type { OptimisticReceipt } from './OptimisticSend';
+import type { DeviceCache } from './DeviceCache';
 import {
   APPEARANCE_KEY_LANGUAGE, APPEARANCE_KEY_REDUCE_MOTION, APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
   APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, loadAppearancePrefs, writeAppearancePref,
@@ -159,6 +160,8 @@ export class AppStore {
   private configOverrides: Map<string, Map<string, DeferredConfig>> = new Map();
   private loadingPage: Set<string> = new Set();
   private sessionIssues: Map<string, string> = new Map();
+  // Disk copy of host lists and recent threads, as Kettu for iOS DeviceCache. Null in tests.
+  deviceCache: DeviceCache | null = null;
 
   get hasWorkspace(): boolean {
     return this.hosts.length > 0;
@@ -754,9 +757,22 @@ export class AppStore {
     }
   }
 
+  // Saves what is in memory back into the cache after it was cleared, as the app reads it again.
+  resaveCache(): void {
+    if (this.deviceCache === null) return;
+    for (const host of this.hosts) this.saveListsToCache(host.id);
+    for (const id of Object.keys(this.threads)) {
+      const slash = id.indexOf('/');
+      if (slash > 0) this.saveThreadToCache(id.substring(0, slash), id.substring(slash + 1));
+    }
+  }
+
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
-    if (!foreground) this.flushNewDraft();
+    if (!foreground) {
+      this.flushNewDraft();
+      this.deviceCache?.flush();
+    }
     for (const link of this.connections.values()) link.setForeground(foreground);
     const active = this.activeSessionId;
     if (active === null) return;
@@ -773,11 +789,30 @@ export class AppStore {
     this.hostGeneration++;
     this.closePairingSheet();
     this.closeSession();
+    this.deviceCache?.flush();
     for (const client of this.clients.values()) { client.close(); }
     this.clients.clear();
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.listError = false;
+  }
+
+  // Only lists the host sent are saved, never restored copies with events on top. Copies are read
+  // lazily when the debounced cache write runs, so a list or thread that keeps changing is not
+  // serialized for every batch.
+  private saveListsToCache(hostId: string): void {
+    this.deviceCache?.saveLists(hostId, () => ({
+      savedAt: Date.now(),
+      sessions: this.sessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
+    }));
+  }
+
+  private saveThreadToCache(hostId: string, sessionId: string): void {
+    const id = hostId + '/' + sessionId;
+    this.deviceCache?.saveThread(hostId, sessionId, () => {
+      const thread = this.threads[id];
+      return thread === undefined ? undefined : { savedAt: Date.now(), thread };
+    });
   }
 
   private receiveUpdate(hostId: string, update: LiveSessionUpdate): void {
@@ -786,11 +821,13 @@ export class AppStore {
         .concat(update.sessions.map((s: SessionSummary) =>
           withSessionChanges(s, { id: hostId + '/' + s.id })));
       this.syncSelection();
+      this.saveListsToCache(hostId);
     }
     const thread = update.thread;
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
       this.installThread(id, thread);
+      this.saveThreadToCache(hostId, thread.sessionId);
     }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {
       this.closeSession();
@@ -834,6 +871,7 @@ export class AppStore {
     this.closeSession();
     this.activeSessionId = id;
     this.syncSelection();
+    this.restoreCachedThread(id);
     this.syncActiveThread(id);
     this.updateDraft(id, this.loadDraft(id));
     this.sessionIssue = this.sessionIssues.get(id) ?? '';
@@ -842,6 +880,16 @@ export class AppStore {
     if (this.activeSummary) this.restoreAttachments(id, this.activeSummary.hostId);
     this.scheduleHeld(id);
     if (this.signal(this.activeHost) === 'connected') await this.loadSession(id);
+  }
+
+  // The thread as it was saved while the host was connected, drawn until the host's snapshot
+  // replaces it — and all there is while the host is offline.
+  private restoreCachedThread(id: string): void {
+    if (this.threads[id] !== undefined) return;
+    const hostId = id.split('/')[0];
+    const cached = this.deviceCache?.thread(hostId, id.substring(hostId.length + 1));
+    if (cached === undefined) return;
+    this.threads = withThread(this.threads, id, cached.thread);
   }
 
   private async loadSession(id: string, snapshotOnly: boolean = false): Promise<void> {
@@ -1067,6 +1115,15 @@ export class AppStore {
     });
   }
 
+  // The host's sessions as this device saved them while it was connected, shown until the live
+  // list lands; a live update for the host always replaces them wholesale.
+  private restoreCachedLists(hostId: string): void {
+    const cached = this.deviceCache?.lists(hostId);
+    if (cached === undefined || this.sessions.some((s: SessionSummary): boolean => s.hostId === hostId)) return;
+    this.sessions = this.sessions.concat(cached.sessions);
+    this.syncSelection();
+  }
+
   async restoreHosts(): Promise<void> {
     const generation = this.hostGeneration;
     try {
@@ -1076,6 +1133,7 @@ export class AppStore {
         if (this.connections.has(host.id)) { continue; }
         this.savedHosts.set(host.id, host);
         this.showHost(host, 'connecting');
+        this.restoreCachedLists(host.id);
         void this.reconnect(host.id);
       }
     } catch { this.listError = true; }
@@ -1152,6 +1210,7 @@ export class AppStore {
       this.listError = true;
       return;
     }
+    this.deviceCache?.remove(hostId);
     this.savedHosts.delete(hostId);
     const link = this.connections.get(hostId);
     this.connections.delete(hostId);

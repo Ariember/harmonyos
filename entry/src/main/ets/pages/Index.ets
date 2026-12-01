@@ -17,6 +17,7 @@ import {
   TOP_INSET_KEY,
 } from '../entryability/EntryAbility';
 import { AppStore, resolveLanguage } from '../state/AppStore';
+import { deviceCache } from '../state/DeviceCacheStore';
 import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, ThemePalette } from '../theme/Palette';
 import { KettuStrings, stringsFor } from '../theme/Strings';
@@ -25,6 +26,7 @@ import {
   SystemMaterialParams, TextStyleMode, hdsMaterial,
 } from '@kit.UIDesignKit';
 import { KettuIcon } from '../components/KettuIcon';
+import { LaunchSplash } from '../components/LaunchSplash';
 import { ArtifactsTabView } from './ArtifactsTabView';
 import { BotsTabView } from './BotsTabView';
 import { HomeSessionsTab } from './HomeSessionsTab';
@@ -77,6 +79,8 @@ struct Index {
   @StorageLink(HOST_NETWORK_KEY) @Watch('syncHostNetwork') hostNetwork: string = '';
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
+  // Animated launch splash covering the live app beneath until it flies out.
+  @State splashActive: boolean = true;
   @State currentTab: number = 0;
   @State overlayRoute: OverlayRoute = 'none';
   // Session detail reached from the Overview returns there instead of the home shell.
@@ -203,6 +207,7 @@ struct Index {
     const font = this.getUIContext().getFont();
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/source_serif_4.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
+    this.store.deviceCache = deviceCache() ?? null;
     this.store.loadAppearance();
     this.syncStatusBar();
     this.syncHostForeground();
@@ -233,6 +238,8 @@ struct Index {
   }
 
   build() {
+    // Outer edge-to-edge layer: the launch splash must ignore the content insets.
+    Stack({ alignContent: Alignment.Center }) {
     Stack({ alignContent: Alignment.Bottom }) {
       if (this.store.showsOnboarding) {
         WelcomeView({
@@ -391,6 +398,20 @@ struct Index {
         this.viewportWidth = newArea.width;
       }
     });
+
+      if (this.splashActive) {
+        LaunchSplash({
+          tagline: this.strings().welcomeTagline,
+          dark: this.isDark(),
+          landsInSnow: this.store.showsOnboarding,
+          onDone: () => {
+            this.splashActive = false;
+          },
+        });
+      }
+    }
+    .width('100%')
+    .height('100%');
   }
 
   @Builder

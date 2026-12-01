@@ -10,6 +10,8 @@ import { parseMarkdown } from '@kettu/kit';
 import type { AppStore, LanguagePreference, ThemePreference } from '../state/AppStore';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
 import { AccountViewState, initialAccountState } from '../state/AccountSession';
+import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
+import { formatBytes } from '../state/DeviceCache';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
@@ -19,18 +21,43 @@ import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 
-export type YouSubPage = 'none' | 'appearance' | 'language' | 'about';
+export type YouSubPage = 'none' | 'appearance' | 'language' | 'about' | 'storage' | 'help';
 
 const KETTU_GITHUB_URL: string = 'https://github.com/KettuAI/Kettu';
+const KETTU_GITHUB_ISSUES_URL: string = 'https://github.com/KettuAI/Kettu/issues';
+const KETTU_GITHUB_RELEASES_URL: string = 'https://github.com/KettuAI/Kettu/releases';
 const KETTU_WEBSITE_URL: string = 'https://www.kettu.sh';
+const KETTU_DOCS_URL: string = 'https://www.kettu.sh/docs/';
 const KETTU_PRIVACY_URL: string = 'https://www.kettu.sh/privacy/';
-const APP_VERSION: string = '0.0.1';
-const APP_VERSION_CODE: number = 1;
+// Mirrors AppScope/app.json5 versionName/versionCode until the app reads its bundle info.
+const APP_VERSION: string = '0.1.0';
+const APP_VERSION_CODE: number = 2;
 
 interface LicenseEntry {
   name: string;
   license: string;
 }
+
+type StoragePart = 'sessions' | 'artifacts' | 'icons';
+
+interface StorageSizes {
+  sessions: number;
+  artifacts: number;
+  icons: number;
+}
+
+// Kettu for iOS Palette.series: a breakdown's parts, the same in both modes.
+interface StorageColors {
+  sessions: string;
+  artifacts: string;
+  icons: string;
+}
+
+const STORAGE_COLORS: StorageColors = {
+  sessions: '#2F6BFF',
+  artifacts: '#14B8A6',
+  icons: '#F59E0B',
+};
 
 @Component
 export struct SettingsPage {
@@ -46,6 +73,10 @@ export struct SettingsPage {
   @State editingDeviceName: boolean = false;
   @State deviceNameDraft: string = '';
   @State showingLicenses: boolean = false;
+  // Mirrors the iOS "已 Star" state after the user taps the star row.
+  @State starred: boolean = false;
+  @State storageSizes: StorageSizes = { sessions: -1, artifacts: -1, icons: -1 };
+  @State storageClearing: string = '';
   // The text size slider thumb while it is dragged or waiting to be applied on release (iOS does
   // the same: the whole interface redraws at a new size, so it waits for the drag to end).
   @State sliderPos: number = 2;
@@ -53,6 +84,7 @@ export struct SettingsPage {
   @State previewWidth: number = 0;
 
   aboutToAppear(): void {
+    this.measureStorage();
     this.sliderPos = this.store.textSizeFollowsSystem ?
       systemScaleStepIndex(this.systemFontScale) : this.store.textSizeIndex;
   }
@@ -70,6 +102,12 @@ export struct SettingsPage {
     }
     if (this.subPage === 'about') {
       return this.strings.aboutTitle;
+    }
+    if (this.subPage === 'storage') {
+      return this.strings.youStorage;
+    }
+    if (this.subPage === 'help') {
+      return this.strings.helpTitle;
     }
     return this.strings.youTitle;
   }
@@ -186,6 +224,10 @@ export struct SettingsPage {
               this.LanguageContent();
             } else if (this.subPage === 'about') {
               this.AboutContent();
+            } else if (this.subPage === 'storage') {
+              this.StorageContent();
+            } else if (this.subPage === 'help') {
+              this.HelpContent();
             } else {
               this.YouContent();
             }
@@ -299,7 +341,7 @@ export struct SettingsPage {
           });
           this.RowDivider();
           this.ItemRow('help', this.strings.youHelp, '', () => {
-            this.comingSoon();
+            this.subPage = 'help';
           });
           this.RowDivider();
           this.ItemRow('sparkles', this.strings.youWhatsNew, '', () => {
@@ -403,8 +445,285 @@ export struct SettingsPage {
       this.comingSoon();
     });
     this.RowDivider();
-    this.ItemRow('database', this.strings.youStorage, '0 B', () => {
-      this.comingSoon();
+    this.ItemRow('database', this.strings.youStorage, formatBytes(this.storageTotal()), () => {
+      this.measureStorage();
+      this.subPage = 'storage';
+    });
+  }
+
+  // ============================================================================
+  // Storage sub page (Kettu for iOS StorageView): what this device keeps as one figure and a bar
+  // by use, then a row per use with its size and Clear. -1 is "not measured yet".
+  // ============================================================================
+
+  private measureStorage(): void {
+    // Debounced writes still waiting would land after the scan; flush first so sizes are current.
+    deviceCache()?.flush();
+    this.storageSizes = {
+      sessions: deviceCache()?.size() ?? 0,
+      artifacts: folderSize(artifactCacheRoot()),
+      icons: folderSize(linkIconCacheRoot()),
+    };
+  }
+
+  private storageTotal(): number {
+    let total = 0;
+    if (this.storageSizes.sessions > 0) total += this.storageSizes.sessions;
+    if (this.storageSizes.artifacts > 0) total += this.storageSizes.artifacts;
+    if (this.storageSizes.icons > 0) total += this.storageSizes.icons;
+    return total;
+  }
+
+  private storagePartSize(part: StoragePart): number {
+    return part === 'sessions' ? this.storageSizes.sessions : part === 'artifacts' ? this.storageSizes.artifacts :
+      this.storageSizes.icons;
+  }
+
+  private storageColor(part: StoragePart): string {
+    return part === 'sessions' ? STORAGE_COLORS.sessions : part === 'artifacts' ? STORAGE_COLORS.artifacts :
+      STORAGE_COLORS.icons;
+  }
+
+  private storagePercent(part: StoragePart): string {
+    const total = this.storageTotal();
+    const size = this.storagePartSize(part);
+    return `${Math.max(2, size * 100 / Math.max(total, 1))}%`;
+  }
+
+  private clearStoragePart(part: StoragePart): void {
+    if (this.storageClearing.length > 0 || this.storagePartSize(part) <= 0) return;
+    this.storageClearing = part;
+    try {
+      if (part === 'sessions') {
+        deviceCache()?.removeAll();
+        // The app saves again as it reads from the computers, as on iOS.
+        this.store.resaveCache();
+        deviceCache()?.flush();
+      } else if (part === 'artifacts') {
+        removeFolder(artifactCacheRoot());
+      } else {
+        removeFolder(linkIconCacheRoot());
+      }
+    } catch {
+      this.toast(this.strings.storageClearFailed);
+    }
+    this.measureStorage();
+    this.storageClearing = '';
+  }
+
+  @Builder
+  private StorageContent() {
+    // One figure and a bar by use, as iOS StorageView's first section.
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        Text(formatBytes(this.storageTotal()))
+          .fontSize(scaledFont(22, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink)
+          .fontFamily(MONO_FONT_FAMILY);
+        Text(this.strings.storageKeptOnDevice)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .padding({ top: 4 });
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom);
+
+      Stack({ alignContent: Alignment.Start }) {
+        Row()
+          .width('100%')
+          .height(10)
+          .borderRadius(5)
+          .backgroundColor(this.palette.ringTrack);
+        Row({ space: 2 }) {
+          if (this.storageSizes.sessions > 0) {
+            this.StorageBarSegment('sessions');
+          }
+          if (this.storageSizes.artifacts > 0) {
+            this.StorageBarSegment('artifacts');
+          }
+          if (this.storageSizes.icons > 0) {
+            this.StorageBarSegment('icons');
+          }
+        }
+        .width('100%')
+        .clip(true);
+      }
+      .width('100%')
+      .height(10);
+
+      Row({ space: 14 }) {
+        this.StorageLegend('sessions', this.strings.storageSessionCache);
+        this.StorageLegend('artifacts', this.strings.storageArtifacts);
+        this.StorageLegend('icons', this.strings.storageLinkIcons);
+      }
+      .width('100%');
+    }
+    .width('100%')
+    .padding(14)
+    .groupCard();
+
+    // A row per use with its size and Clear.
+    Column() {
+      Column() {
+        this.StorageRow('sessions', this.strings.storageSessionCache, this.strings.storageSessionCacheNote);
+        this.RowDivider(34);
+        this.StorageRow('artifacts', this.strings.storageArtifacts, this.strings.storageArtifactsNote);
+        this.RowDivider(34);
+        this.StorageRow('icons', this.strings.storageLinkIcons, this.strings.storageLinkIconsNote);
+      }
+      .groupCard();
+      this.GroupFooter(this.strings.storageClearNote);
+    }
+    .width('100%');
+  }
+
+  @Builder
+  private StorageBarSegment(part: StoragePart) {
+    Row()
+      .width(this.storagePercent(part))
+      .height(10)
+      .constraintSize({ minWidth: 5 })
+      .backgroundColor(this.storageColor(part));
+  }
+
+  @Builder
+  private StorageLegend(part: StoragePart, title: string) {
+    Row({ space: 5 }) {
+      Row()
+        .width(8)
+        .height(8)
+        .borderRadius(2.5)
+        .backgroundColor(this.storageColor(part));
+      Text(title)
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .maxLines(1);
+    }
+  }
+
+  @Builder
+  private StorageRow(part: StoragePart, title: string, note: string) {
+    Row({ space: 12 }) {
+      Row()
+        .width(8)
+        .height(8)
+        .borderRadius(2.5)
+        .backgroundColor(this.storageColor(part));
+      Column({ space: 1 }) {
+        Text(title)
+          .fontSize(scaledFont(16, this.store.textSizeIndex))
+          .fontColor(this.palette.ink)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        Text(note)
+          .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1);
+      if (this.storagePartSize(part) >= 0) {
+        Text(formatBytes(this.storagePartSize(part)))
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .maxLines(1);
+      }
+      Text(this.storageClearing === part ? this.strings.storageClearing : this.strings.storageClear)
+        .fontSize(scaledFont(13, this.store.textSizeIndex))
+        .fontColor(this.storagePartSize(part) > 0 && this.storageClearing.length === 0 ? this.palette.ink : this.palette.disabled)
+        .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+        .borderRadius(8)
+        .backgroundColor(this.palette.subtle)
+        .onClick(() => {
+          this.clearStoragePart(part);
+        });
+    }
+    .width('100%')
+    .padding({ left: 14, right: 10, top: 11, bottom: 11 });
+  }
+
+  // ============================================================================
+  // Help sub page (Kettu for iOS HelpView): Documentation / What's new group,
+  // Report / GitHub star group, and a note footer. Reporting and starring have
+  // no account or host CLI transport on HarmonyOS, so they open GitHub instead.
+  // ============================================================================
+
+  @Builder
+  private HelpContent() {
+    Column() {
+      Column() {
+        this.CardRow('doc', this.strings.helpDocs, '', 'kettu.sh', 'external', () => {
+          this.openExternal(KETTU_DOCS_URL);
+        });
+        this.RowDivider();
+        this.CardRow('sparkles', this.strings.youWhatsNew, '', APP_VERSION, 'chevron', () => {
+          this.openExternal(KETTU_GITHUB_RELEASES_URL);
+        });
+      }
+      .groupCard();
+    }
+    .width('100%');
+
+    Column() {
+      Column() {
+        this.CardRow('bug', this.strings.youReport, '', '', 'chevron', () => {
+          this.openExternal(KETTU_GITHUB_ISSUES_URL);
+        });
+        this.RowDivider();
+        this.StarRow();
+      }
+      .groupCard();
+      // iOS centers this note under the group; left-aligned to match the screenshot.
+      Text(this.strings.helpReportNote)
+        .fontSize(scaledFont(12, this.store.textSizeIndex))
+        .lineHeight(scaledFont(17, this.store.textSizeIndex))
+        .fontColor(this.palette.faint)
+        .padding({ left: 12, right: 12, top: 8 })
+        .width('100%');
+    }
+    .width('100%');
+  }
+
+  // The star row of the iOS Help screen: a filled fox-orange star that stays
+  // "Starred" once tapped. HarmonyOS cannot reach the desktop GitHub CLI, so
+  // the tap opens the repository where a signed-in user can star it.
+  @Builder
+  private StarRow() {
+    Row({ space: 12 }) {
+      Stack() {
+        KettuIcon({ icon: 'star-filled', iconSize: 20, tint: this.palette.fox });
+      }
+      .width(24);
+      Text(this.strings.youStarButton)
+        .fontSize(scaledFont(16, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+      if (this.starred) {
+        Text(this.strings.helpStarred)
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .maxLines(1);
+      } else {
+        KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
+      }
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+    .stateStyles({
+      pressed: {
+        .backgroundColor(this.palette.hover)
+      },
+      normal: {
+        .backgroundColor(Color.Transparent)
+      },
+    })
+    .onClick(() => {
+      this.starred = true;
+      this.openExternal(KETTU_GITHUB_URL);
     });
   }
 

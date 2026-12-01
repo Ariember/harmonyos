@@ -8,6 +8,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { connection } from '@kit.NetworkKit';
 import { registerHarmonyCrypto } from '@kettu/kit';
 import { accountSession, initializeAccount } from '../state/AccountState';
+import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs } from '../state/AppearancePrefs';
 import { setSystemFontScale } from '../theme/Typography';
@@ -28,6 +29,7 @@ export default class EntryAbility extends UIAbility {
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
     registerHarmonyCrypto();
     initializeAccount(this.context.filesDir);
+    initializeDeviceCache(this.context.cacheDir);
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
     this.observeNetwork();

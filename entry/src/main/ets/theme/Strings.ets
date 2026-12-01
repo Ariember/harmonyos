@@ -192,6 +192,19 @@ export interface KettuStrings {
   youOn: string;
   youOff: string;
 
+  // Storage sub page (Kettu for iOS StorageView): total kept, one row per use with size and Clear
+  storageKeptOnDevice: string;
+  storageSessionCache: string;
+  storageSessionCacheNote: string;
+  storageArtifacts: string;
+  storageArtifactsNote: string;
+  storageLinkIcons: string;
+  storageLinkIconsNote: string;
+  storageClear: string;
+  storageClearing: string;
+  storageClearNote: string;
+  storageClearFailed: string;
+
   // Device name dialog & About page (Kettu for Android EditDeviceNameDialog / AboutSettingsSubScreen)
   deviceNameDialogTitle: string;
   deviceNameDialogHint: string;
@@ -212,6 +225,12 @@ export interface KettuStrings {
   aboutDiagnostics: string;
   aboutDiagnosticsNote: string;
   aboutCopyDiagnostics: string;
+
+  // Help sub screen (Kettu for iOS HelpView): docs, what's new, report, GitHub star
+  helpTitle: string;
+  helpDocs: string;
+  helpStarred: string;
+  helpReportNote: string;
 
   // New session composer & menus (Kettu for iOS NewSessionView / ModelMenu / ModeMenu)
   nsDescribeTask: string;
@@ -416,6 +435,18 @@ const EN_STRINGS: KettuStrings = {
   youOn: 'On',
   youOff: 'Off',
 
+  storageKeptOnDevice: 'kept on this device',
+  storageSessionCache: 'Session cache',
+  storageSessionCacheNote: 'Lists and recent conversations',
+  storageArtifacts: 'Artifacts and files',
+  storageArtifactsNote: 'Lists and file trees',
+  storageLinkIcons: 'Link icons',
+  storageLinkIconsNote: 'Beside links in replies',
+  storageClear: 'Clear',
+  storageClearing: 'Clearing…',
+  storageClearNote: 'Clearing removes only this device’s copy. Everything stays on your computers.',
+  storageClearFailed: 'Couldn’t clear it',
+
   deviceNameDialogTitle: 'Device name',
   deviceNameDialogHint: 'Computers you pair with from now on will display this name.',
   deviceNameUpdated: 'Device name updated',
@@ -435,6 +466,12 @@ const EN_STRINGS: KettuStrings = {
   aboutDiagnostics: 'Diagnostics',
   aboutDiagnosticsNote: 'Includes app version, device model, and connection mode only—never keys or session contents.',
   aboutCopyDiagnostics: 'Copy diagnostic info',
+
+  helpTitle: 'Help',
+  helpDocs: 'Documentation',
+  helpStarred: 'Starred',
+  helpReportNote:
+    'A report opens GitHub after you confirm what it includes. Starring opens KettuAI/Kettu — sign in to GitHub to leave a star.',
 
   nsDescribeTask: 'Describe a task…',
   nsNoComputer: 'No computer',
@@ -638,6 +675,18 @@ const ZH_STRINGS: KettuStrings = {
   youOn: '开启',
   youOff: '关闭',
 
+  storageKeptOnDevice: '保存在这台设备上',
+  storageSessionCache: '会话缓存',
+  storageSessionCacheNote: '列表和最近的对话',
+  storageArtifacts: '产物和文件',
+  storageArtifactsNote: '列表和文件树',
+  storageLinkIcons: '链接图标',
+  storageLinkIconsNote: '回复里链接旁的图标',
+  storageClear: '清除',
+  storageClearing: '清除中…',
+  storageClearNote: '清除只删掉这台设备上的副本，所有内容仍留在你的电脑上。',
+  storageClearFailed: '无法清除',
+
   deviceNameDialogTitle: '修改设备名称',
   deviceNameDialogHint: '新配对的电脑将在设备列表中显示此名称。',
   deviceNameUpdated: '设备名称已更新',
@@ -657,6 +706,12 @@ const ZH_STRINGS: KettuStrings = {
   aboutDiagnostics: '诊断信息',
   aboutDiagnosticsNote: '仅包含应用版本、系统型号与连接模式摘要，不含任何密钥或聊天内容。',
   aboutCopyDiagnostics: '拷贝诊断信息',
+
+  helpTitle: '帮助',
+  helpDocs: '文档',
+  helpStarred: '已 Star',
+  helpReportNote:
+    '你确认报告内容后，会打开 GitHub 提交问题。Star 会打开 KettuAI/Kettu，登录 GitHub 后即可点亮。',
 
   nsDescribeTask: '描述一个任务…',
   nsNoComputer: '无电脑',
