@@ -4,7 +4,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { socket, webSocket } from '@kit.NetworkKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
 import { HostClosedError } from '../protocol/HostConnection';
-import { connectMessage, connectSocketPath, RELAY_URL, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
+import { connectMessage, connectSocketPath, isRelayDrainMessage, RELAY_URL, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
 import type { FrameTransport, TransportDialer } from './Transport';
 
 abstract class BufferedTransport implements FrameTransport {
@@ -59,14 +59,19 @@ abstract class BufferedTransport implements FrameTransport {
 
 class HarmonyRelayTransport extends BufferedTransport {
   private readonly ws: webSocket.WebSocket = webSocket.createWebSocket();
+  private drainHandler: ((origin: string) => void) | null = null;
+  private origin: string = '';
 
   join(
     relayOrigin: string,
     hostId: string,
-    token: string | null
+    token: string | null,
+    onDrain?: (origin: string) => void
   ): Promise<FrameTransport> {
     const ws = this.ws;
     const url = relaySocketUrl(relayOrigin, connectSocketPath(hostId));
+    this.origin = relayOrigin;
+    this.drainHandler = onDrain !== undefined ? onDrain : null;
     return new Promise<FrameTransport>((resolve, reject) => {
       let settled = false;
       const fail = (message: string, code?: number): void => {
@@ -74,7 +79,9 @@ class HarmonyRelayTransport extends BufferedTransport {
         settled = true;
         clearTimeout(timer);
         this.close();
-        reject(code !== undefined && relayRefusal(code) === 'offline' ? new HostClosedError('offline') : new Error(message));
+        // A relay that closed without joining answered, but said nothing of the host.
+        const refusal = code !== undefined ? relayRefusal(code) : null;
+        reject(refusal !== null ? new HostClosedError(refusal) : new Error(message));
       };
       const timer = setTimeout((): void => fail('Relay join timed out'), 10000);
       ws.on('open', () => {
@@ -87,7 +94,14 @@ class HarmonyRelayTransport extends BufferedTransport {
       ws.on('message', (_err, data) => {
         if (data instanceof ArrayBuffer) {
           if (settled) this.received(new Uint8Array(data));
-        } else if (!settled && typeof data === 'string') {
+        } else if (typeof data === 'string') {
+          if (settled) {
+            // Text frames after joining are the relay's own; only drain carries meaning.
+            if (isRelayDrainMessage(data)) {
+              this.drainHandler?.(this.origin);
+            }
+            return;
+          }
           try {
             const parsed = JSON.parse(data) as Record<string, Object>;
             if (parsed['type'] === 'joined') {
@@ -206,8 +220,9 @@ export class HarmonyTransportDialer implements TransportDialer {
   async dialRelay(
     relayOrigin: string,
     hostId: string,
-    token: string | null
+    token: string | null,
+    onDrain?: (origin: string) => void
   ): Promise<FrameTransport> {
-    return new HarmonyRelayTransport().join(relayOrigin, hostId, token);
+    return new HarmonyRelayTransport().join(relayOrigin, hostId, token, onDrain);
   }
 }

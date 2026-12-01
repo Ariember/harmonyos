@@ -9,7 +9,7 @@ import type { HostSummary } from '@kettu/kit';
 import { parseMarkdown } from '@kettu/kit';
 import type { AppStore, LanguagePreference, ThemePreference } from '../state/AppStore';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
-import { AccountViewState, initialAccountState } from '../state/AccountSession';
+import { AccountViewState, initialAccountState } from '@kettu/kit';
 import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';

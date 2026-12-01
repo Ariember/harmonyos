@@ -21,6 +21,10 @@ export interface PairedHost {
   route: 'direct' | 'relay';
   addresses: DirectAddress[];
   relay?: HostRelay;
+  /** The account id the host's welcome named, when it is signed in to one. */
+  account?: string;
+  /** The relay origin the last connection went through, when it did. */
+  lastRelay?: string;
 }
 
 export interface LiveHostOptions {
@@ -28,7 +32,13 @@ export interface LiveHostOptions {
   osVersion: string;
   device: DeviceDescriptor;
   account?: string;
-  getRelayToken?: () => Promise<string | null>;
+  /** A relay token for the account's relays; `refused` forces a fresh one after a 4403. */
+  getRelayToken?: (refused?: string) => Promise<string | null>;
+  /** The relay endpoints to dial for a host in the order to try them, replacing the
+   * welcome's url order; absent keeps the previous behavior. Pinned relays take none. */
+  resolveRelayEndpoints?: (relay: HostRelay) => string[];
+  /** A relay region reports it drains: the session should move off it. */
+  onRelayDrain?: (origin: string) => void;
 }
 
 export interface LiveHostCallbacks {
@@ -169,12 +179,19 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
     }
   }
   const relay = parseHostRelay(message.relay) ?? endpoint.relay;
-  return {
+  const out: PairedHost = {
     id: endpoint.id, hostKey: endpoint.hostKey,
     name: host.name, platform: host.platform, version: host.version,
     addresses: addresses.length > 0 ? addresses : endpoint.addresses,
     relay, route: endpoint.route,
   };
+  if (typeof message.account === 'string' && message.account.length > 0) {
+    out.account = message.account;
+  }
+  if (endpoint.lastRelay !== undefined) {
+    out.lastRelay = endpoint.lastRelay;
+  }
+  return out;
 }
 
 /** One authenticated connection. Create another instance to reconnect. */
@@ -385,19 +402,40 @@ export class HostConnection {
       }
       const relay = endpoint.relay;
       if (relay !== undefined) {
-        const urls = relay.pin === undefined ? relay.urls.slice() : [];
-        if (relay.own !== undefined && relay.own.pin === undefined && !urls.includes(relay.own.url)) {
-          urls.unshift(relay.own.url);
+        let urls: string[] = [];
+        if (relay.pin === undefined && this.options.resolveRelayEndpoints !== undefined) {
+          urls = this.options.resolveRelayEndpoints(relay).filter((url: string) =>
+            trustedRelay(url, RELAY_URL));
+        } else if (relay.pin === undefined) {
+          urls = relay.urls.slice();
+          if (relay.own !== undefined && relay.own.pin === undefined && !urls.includes(relay.own.url)) {
+            urls.unshift(relay.own.url);
+          }
         }
         for (let index = 0; index < urls.length; index++) {
           const url = urls[index];
           routes.push({
             kind: 'relay', delay: index * 2000,
             dial: async (): Promise<FrameTransport> => {
-              const token = trustedRelay(url, RELAY_URL) && this.options.getRelayToken !== undefined
-                ? await this.options.getRelayToken() : null;
+              const getToken = this.options.getRelayToken;
+              const takes = trustedRelay(url, RELAY_URL) && getToken !== undefined;
+              let token = takes ? await (getToken as (refused?: string) => Promise<string | null>)() : null;
               if (this.ended !== null) throw this.ended;
-              return this.dialer.dialRelay(url, relay.id, token);
+              try {
+                return await this.dialer.dialRelay(url, relay.id, token,
+                  (origin: string): void => this.options.onRelayDrain?.(origin));
+              } catch (error) {
+                // A relay that refused the token as forbidden gets one retry with a fresh one.
+                if (!(error instanceof HostClosedError) || error.reason !== 'forbidden' ||
+                  token === null || getToken === undefined) {
+                  throw error;
+                }
+                const fresh = await getToken(token);
+                if (fresh === null || fresh === token) throw error;
+                if (this.ended !== null) throw this.ended;
+                return this.dialer.dialRelay(url, relay.id, fresh,
+                  (origin: string): void => this.options.onRelayDrain?.(origin));
+              }
             },
           });
         }

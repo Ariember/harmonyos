@@ -8,7 +8,7 @@ import { parsePairingLink } from '@kettu/kit';
 import type { AppStore, LanguagePreference } from '../state/AppStore';
 import { scanPairingQr } from '../state/PairingScanner';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
-import { AccountViewState, initialAccountState } from '../state/AccountSession';
+import { AccountViewState, initialAccountState } from '@kettu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { KettuType, MONO_FONT_FAMILY, scaledFont, SERIF_FONT_FAMILY } from '../theme/Typography';

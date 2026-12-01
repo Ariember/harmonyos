@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI } from '../main/ets/state/AccountService.ts';
-import { AccountSession, accountCallback } from '../main/ets/state/AccountSession.ts';
+import { AccountService, AccountError, ACCOUNT_CLIENT_ID, ACCOUNT_REDIRECT_URI } from '../../../kettu_kit/src/main/ets/protocol/AccountClient.ts';
+import { AccountSession, accountCallback } from '../../../kettu_kit/src/main/ets/protocol/AccountClient.ts';
 
 const client = { kind: 'harmonyos', name: 'Harmony phone', os: 'HarmonyOS 6.1', arch: 'arm64', version: '0.0.1' };
 const reading = {

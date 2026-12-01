@@ -1,0 +1,703 @@
+// The signed relay region list, region speed ranking and selection, and the channel
+// messages `relay.regions` / `relay.prefer` / `relay.own`, as Kettu's hosts define them.
+
+import { concatBytes, decodeBase64Url, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { verifyRelaySignature } from './Relay';
+import { parseHttpOrigin, trustedRelay } from './Relay';
+
+export const REGIONS_PATH = '/v1/regions';
+export const PING_PATH = '/v1/ping';
+/** The channel feature of hosts that send `relay.regions` and devices that read it. */
+export const RELAY_REGIONS_FEATURE = 'relay-regions';
+export const REGIONS_CONTEXT = 'kettu-regions/1\n';
+export const MAX_LISTED_REGIONS = 16;
+/** A device tells its host this many of its fastest regions. */
+export const PREFERRED_REGIONS = 2;
+export const MEASURE_CONCURRENCY = 4;
+
+/** The keys a list may be signed with, the current and the next: raw Ed25519, base64url. */
+export const REGION_SIGNING_KEYS: Record<string, string> = {
+  'r1': 'KzQciiotgrhYBuE9ORd809wCrytrmi_fp-zqZkpjS90',
+  'r2': 'IhKnOcq-e_NDb-mUBQywPg89-eHA5YXBAjwo4M06kIA',
+};
+
+/** Service timing, in milliseconds, as the region service keeps it. */
+export const REGION_TIMING = {
+  /** How often the list and what the main relay offers are read again. */
+  check: 10 * 60 * 1000,
+  /** How soon after the last read a failed region may have the list read again. */
+  retryGap: 30 * 1000,
+  /** How long after the last time a region is timed again. */
+  measureEvery: 4 * 60 * 60 * 1000,
+  /** How soon a failed measurement is tried again. */
+  retryMeasure: 5 * 60 * 1000,
+  /** How long a region that said it drains is tried last. */
+  drained: 2 * 60 * 1000,
+  /** A ping answers within this or fails. */
+  pingTimeout: 5 * 1000,
+};
+
+const MAX_REGION_RTT = 60000;
+const MAX_PAYLOAD_CHARS = 16 * 1024;
+const MAX_REGION_NAME = 64;
+const MAX_LOCALIZED_NAMES = 16;
+
+const KEY_ID_RE = /^[a-z0-9][a-z0-9-]{0,15}$/;
+const REGION_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const LOCALE_KEY_RE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f-\u009f]/;
+const COUNTRY_RE = /^[A-Z]{2}$/;
+const IPV4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
+/** The list as the main relay answers it and the channel carries it. */
+export interface SignedRegionList {
+  /** The id of the key that signed it. */
+  key: string;
+  /** The list itself: base64url of its UTF-8 JSON. */
+  payload: string;
+  /** Ed25519 over REGIONS_CONTEXT followed by `payload` as sent, base64url. */
+  signature: string;
+}
+
+export interface ListedRegion {
+  id: string;
+  name: string;
+  /** Localized display names by BCP 47 language tag, as the list gives them. */
+  names: Record<string, string>;
+  /** The region's normalized origin. */
+  origin: string;
+  /** The base64url SHA-256 of its certificate SPKI, for a region at an IP address. */
+  pin: string | null;
+  state: 'active' | 'probe';
+}
+
+/** A list that verified. */
+export interface RegionList {
+  /** Only grows across every place's list. */
+  serial: number;
+  regions: ListedRegion[];
+}
+
+export function regionListRegionById(list: RegionList, id: string): ListedRegion | null {
+  for (let i = 0; i < list.regions.length; i++) {
+    if (list.regions[i].id === id) {
+      return list.regions[i];
+    }
+  }
+  return null;
+}
+
+export function regionListRegionByOrigin(list: RegionList, origin: string): ListedRegion | null {
+  for (let i = 0; i < list.regions.length; i++) {
+    if (list.regions[i].origin === origin) {
+      return list.regions[i];
+    }
+  }
+  return null;
+}
+
+function objectOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown> : null;
+}
+
+function isValidName(text: string): boolean {
+  if (text.length < 1 || text.length > MAX_REGION_NAME || CONTROL_CHAR_RE.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+function isPin(text: string): boolean {
+  const decoded = decodeBase64Url(text);
+  return decoded !== null && decoded.length === 32;
+}
+
+/** The list's three fields, or null when it is not one; nothing is verified yet. */
+export function parseSignedRegionList(value: unknown): SignedRegionList | null {
+  const rec = objectOf(value);
+  if (rec === null) {
+    return null;
+  }
+  const key = rec['key'];
+  const payload = rec['payload'];
+  const signature = rec['signature'];
+  if (typeof key !== 'string' || !KEY_ID_RE.test(key) ||
+    typeof payload !== 'string' || payload.length > MAX_PAYLOAD_CHARS || !BASE64URL_RE.test(payload) ||
+    typeof signature !== 'string' || !BASE64URL_RE.test(signature)) {
+    return null;
+  }
+  return { key, payload, signature };
+}
+
+/** The list a signed answer holds, when its key is one of `keys` and its signature verifies.
+ * The serial is the caller's to compare; nothing here is trusted before verification. */
+export async function verifySignedRegionList(
+  signed: SignedRegionList,
+  main: string,
+  keys: Record<string, string> = REGION_SIGNING_KEYS
+): Promise<RegionList | null> {
+  const keyText = keys[signed.key];
+  if (keyText === undefined) {
+    return null;
+  }
+  const publicKey = decodeBase64Url(keyText);
+  const signature = decodeBase64Url(signed.signature);
+  const payload = decodeBase64Url(signed.payload);
+  if (publicKey === null || publicKey.length !== 32 || signature === null || payload === null) {
+    return null;
+  }
+  const data = concatBytes([utf8Encode(REGIONS_CONTEXT), utf8Encode(signed.payload)]);
+  if (!await verifyRelaySignature(publicKey, signature, data)) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(utf8Decode(payload));
+  } catch {
+    return null;
+  }
+  return parseRegionListPayload(parsed, main);
+}
+
+/** The list a verified payload holds, or null when it is not one; bad regions are dropped. */
+export function parseRegionListPayload(value: unknown, main: string): RegionList | null {
+  const rec = objectOf(value);
+  if (rec === null || rec['v'] !== 1) {
+    return null;
+  }
+  const serial = rec['serial'];
+  const issuedAt = rec['issuedAt'];
+  if (typeof serial !== 'number' || !Number.isSafeInteger(serial) || serial < 0 ||
+    typeof issuedAt !== 'number' || !Number.isSafeInteger(issuedAt) || issuedAt < 0) {
+    return null;
+  }
+  const entries = rec['regions'];
+  if (!Array.isArray(entries)) {
+    return null;
+  }
+  const kept: ListedRegion[] = [];
+  const limit = Math.min(entries.length, MAX_LISTED_REGIONS);
+  for (let i = 0; i < limit; i++) {
+    const region = parseListedRegion(entries[i], main);
+    if (region === null) {
+      continue;
+    }
+    let duplicate = false;
+    for (let j = 0; j < kept.length; j++) {
+      if (kept[j].id === region.id || kept[j].origin === region.origin) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) {
+      kept.push(region);
+    }
+  }
+  return { serial, regions: kept };
+}
+
+function parseListedRegion(value: unknown, main: string): ListedRegion | null {
+  const rec = objectOf(value);
+  if (rec === null) {
+    return null;
+  }
+  const id = rec['id'];
+  const name = rec['name'];
+  const state = rec['state'];
+  const url = rec['url'];
+  if (typeof id !== 'string' || !REGION_ID_RE.test(id) ||
+    typeof name !== 'string' || !isValidName(name) ||
+    (state !== 'active' && state !== 'probe') ||
+    typeof url !== 'string') {
+    return null;
+  }
+  const names: Record<string, string> = {};
+  if (rec['names'] !== undefined) {
+    const rawNames = objectOf(rec['names']);
+    if (rawNames === null || Object.keys(rawNames).length > MAX_LOCALIZED_NAMES) {
+      return null;
+    }
+    for (const locale of Object.keys(rawNames)) {
+      const label = rawNames[locale];
+      if (!LOCALE_KEY_RE.test(locale) || typeof label !== 'string' || !isValidName(label)) {
+        return null;
+      }
+      names[locale] = label;
+    }
+  }
+  const country = rec['country'];
+  if (country !== undefined && (typeof country !== 'string' || !COUNTRY_RE.test(country))) {
+    return null;
+  }
+  let pin: string | null = null;
+  if (rec['pin'] !== undefined) {
+    const given = rec['pin'];
+    if (typeof given !== 'string' || !isPin(given)) {
+      return null;
+    }
+    pin = given;
+  }
+  const origin = regionOrigin(url, pin, main);
+  if (origin === null) {
+    return null;
+  }
+  return { id, name, names, origin, pin, state };
+}
+
+/** Whether a URL's host is an IPv4 or a bracketed IPv6 literal. */
+export function isIpHost(hostname: string): boolean {
+  return IPV4_RE.test(hostname) || (hostname.startsWith('[') && hostname.endsWith(']'));
+}
+
+/** A region's origin, or null when it may not be used: with a pin, an https URL at an IP
+ * address with its port given; without one, a relay under the main relay's parent domain. */
+export function regionOrigin(url: string, pin: string | null, main: string): string | null {
+  const parsed = parseHttpOrigin(url);
+  if (parsed === null || parsed.origin !== url) {
+    return null;
+  }
+  if (pin === null) {
+    return trustedRelay(parsed.origin, main) ? parsed.origin : null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.port === '' || !isIpHost(parsed.hostname)) {
+    return null;
+  }
+  return parsed.origin;
+}
+
+/** The most matching display name of a region for a language tag, else its plain name. */
+export function localizedRegionName(
+  fallback: string,
+  names: Record<string, string>,
+  language: string
+): string {
+  const keys = Object.keys(names);
+  if (keys.length === 0) {
+    return fallback;
+  }
+  const lookup: Record<string, string> = {};
+  for (const locale of keys) {
+    lookup[locale.toLowerCase()] = names[locale];
+  }
+  const normalized = language.trim().replace(/_/g, '-').toLowerCase();
+  const candidates: string[] = [];
+  if (normalized.length > 0) {
+    candidates.push(normalized);
+    if (normalized === 'zh-tw' || normalized === 'zh-hk' || normalized === 'zh-mo' ||
+      normalized.startsWith('zh-hant')) {
+      candidates.push('zh-tw', 'zh-hk', 'zh-hant', 'zh-cn', 'zh-hans', 'zh');
+    } else if (normalized === 'zh' || normalized.startsWith('zh-')) {
+      candidates.push('zh-cn', 'zh-hans', 'zh');
+    } else {
+      const base = normalized.split('-')[0];
+      if (base !== normalized) {
+        candidates.push(base);
+      }
+    }
+  }
+  for (const candidate of candidates) {
+    const matched = lookup[candidate];
+    if (matched !== undefined && matched.length > 0) {
+      return matched;
+    }
+  }
+  return fallback;
+}
+
+/** User-selected relay preference on this device across official regions. */
+export type RelayPreference =
+  | { kind: 'auto' }
+  | { kind: 'official'; id: string };
+
+/** The preference a stored string holds: `auto`, `official:<id>` or a bare region id.
+ * Everything else, own relays included, falls back to automatic for now. */
+export function parseRelayPreference(raw: string | null | undefined): RelayPreference {
+  if (raw === null || raw === undefined) {
+    return { kind: 'auto' };
+  }
+  const text = raw.trim();
+  if (text.length === 0 || text === 'auto') {
+    return { kind: 'auto' };
+  }
+  if (text.startsWith('official:')) {
+    const id = text.slice('official:'.length);
+    return id.length > 0 ? { kind: 'official', id } : { kind: 'auto' };
+  }
+  if (text.startsWith('own:')) {
+    // Owner-hosted relays are out of scope; the preference degrades to automatic.
+    return { kind: 'auto' };
+  }
+  return { kind: 'official', id: text };
+}
+
+export function relayPreferenceRaw(preference: RelayPreference): string {
+  return preference.kind === 'auto' ? 'auto' : `official:${preference.id}`;
+}
+
+/** A region a host is signed in to, with the host's leg in milliseconds, null before it timed one. */
+export interface HostLegRegion {
+  region: ListedRegion;
+  hostRtt: number | null;
+}
+
+/**
+ * The host's regions in the order to try them: by this device's leg plus the host's, those
+ * with either unknown after those with both, in the host's order. Stable for equal keys.
+ */
+export function rankRegions(
+  regions: HostLegRegion[],
+  deviceRtt: (region: ListedRegion) => number | null
+): ListedRegion[] {
+  const whole = regions.map((leg, order) => {
+    const device = deviceRtt(leg.region);
+    const full = device !== null && leg.hostRtt !== null ? device + leg.hostRtt : null;
+    return { region: leg.region, rtt: full, order };
+  });
+  whole.sort((a, b) => {
+    if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) {
+      return a.rtt - b.rtt;
+    }
+    if (a.rtt === null && b.rtt !== null) {
+      return 1;
+    }
+    if (a.rtt !== null && b.rtt === null) {
+      return -1;
+    }
+    return a.order - b.order;
+  });
+  return whole.map((entry) => entry.region);
+}
+
+/** This device's fastest active regions by its own round trip, fastest first, at most two. */
+export function fastestRegions(
+  list: RegionList,
+  deviceRtt: (region: ListedRegion) => number | null
+): string[] {
+  const measured: ({ id: string; rtt: number; order: number })[] = [];
+  for (let i = 0; i < list.regions.length; i++) {
+    const region = list.regions[i];
+    if (region.state !== 'active') {
+      continue;
+    }
+    const rtt = deviceRtt(region);
+    if (rtt !== null) {
+      measured.push({ id: region.id, rtt, order: measured.length });
+    }
+  }
+  measured.sort((a, b) => a.rtt !== b.rtt ? a.rtt - b.rtt : a.order - b.order);
+  return measured.slice(0, PREFERRED_REGIONS).map((entry) => entry.id);
+}
+
+/** A `relay.regions` message of a host: its signed list and its legs to its regions, at most 8. */
+export interface RelayRegionsMessage {
+  list: SignedRegionList;
+  regions: ({ id: string; rtt: number | null })[];
+}
+
+/** The `relay.regions` a channel message holds, or null when it is not one. Nothing is
+ * verified here: the caller verifies the list before adopting it. */
+export function parseRelayRegionsMessage(value: unknown): RelayRegionsMessage | null {
+  const rec = objectOf(value);
+  if (rec === null || rec['type'] !== 'relay.regions' || !Array.isArray(rec['regions'])) {
+    return null;
+  }
+  const entries = rec['regions'] as unknown[];
+  if (entries.length > 8) {
+    return null;
+  }
+  const list = parseSignedRegionList(rec['list']);
+  if (list === null) {
+    return null;
+  }
+  const regions: ({ id: string; rtt: number | null })[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = objectOf(entries[i]);
+    if (entry === null) {
+      return null;
+    }
+    const id = entry['id'];
+    if (typeof id !== 'string' || !REGION_ID_RE.test(id)) {
+      return null;
+    }
+    const rawRtt = entry['rtt'];
+    let rtt: number | null;
+    if (rawRtt === null || rawRtt === undefined) {
+      rtt = null;
+    } else if (typeof rawRtt === 'number' && Number.isSafeInteger(rawRtt) && rawRtt >= 0 && rawRtt <= MAX_REGION_RTT) {
+      rtt = rawRtt;
+    } else {
+      return null;
+    }
+    if (!regions.some((region) => region.id === id)) {
+      regions.push({ id, rtt });
+    }
+  }
+  return { list, regions };
+}
+
+/** A `relay.prefer`: this device's fastest regions and the signed list they are from. */
+export function buildPreferMessage(regions: string[], list: SignedRegionList): Record<string, unknown> {
+  return {
+    type: 'relay.prefer',
+    regions: regions.slice(0, PREFERRED_REGIONS).filter((id) => REGION_ID_RE.test(id)),
+    list: { key: list.key, payload: list.payload, signature: list.signature },
+  };
+}
+
+export interface RelayOwnEndpoint {
+  url: string;
+  pin: string | null;
+  rtt: number | null;
+}
+
+/** The `relay.own` a channel message holds, parsed only: own relays are out of scope for
+ * now, so the result is informational and never dialed. Null when it is not one. */
+export function parseRelayOwnMessage(value: unknown): ({ own: RelayOwnEndpoint | null }) | null {
+  const rec = objectOf(value);
+  if (rec === null || rec['type'] !== 'relay.own' || !('own' in rec)) {
+    return null;
+  }
+  const entry = rec['own'];
+  if (entry === null) {
+    return { own: null };
+  }
+  const own = objectOf(entry);
+  if (own === null || typeof own['url'] !== 'string') {
+    return null;
+  }
+  const parsed = parseHttpOrigin(own['url'] as string);
+  if (parsed === null || parsed.origin !== own['url']) {
+    return null;
+  }
+  let pin: string | null = null;
+  if (typeof own['pin'] === 'string' && parsed.protocol === 'https:' && isPin(own['pin'] as string)) {
+    pin = own['pin'] as string;
+  }
+  let rtt: number | null = null;
+  const rawRtt = own['rtt'];
+  if (rawRtt !== undefined && rawRtt !== null) {
+    if (typeof rawRtt !== 'number' || !Number.isSafeInteger(rawRtt) || rawRtt < 0 || rawRtt > MAX_REGION_RTT) {
+      return null;
+    }
+    rtt = rawRtt;
+  }
+  return { own: { url: parsed.origin, pin, rtt } };
+}
+
+/** Everything `rankedEndpoints` combines for one host. */
+export interface RankedEndpointsInput {
+  /** The host's regions with the host's leg, in the host's order; null before the host said. */
+  hostRegions: HostLegRegion[] | null;
+  /** This device's round trip to a region by its origin, in milliseconds. */
+  deviceRtt: (origin: string) => number | null;
+  /** The relay origins of the host's welcome, ordered as it gave them. */
+  hostUrls: string[];
+  /** The official main relay origin. */
+  main: string;
+  /** Whether the device holds a relay token: without one, only the main relay takes a token. */
+  hasRelayToken: boolean;
+  /** Whether the main relay takes relay tokens at all; null before it was read (taken as yes). */
+  relayTokensFeature: boolean | null;
+  /** Origins currently draining: tried last. */
+  isDrained: (origin: string) => boolean;
+  /** Whether official relays may be dialed at all. */
+  includeOfficial: boolean;
+  preference: RelayPreference;
+  /** Resolves a region id (`main` included) to its official origin, when the device knows it. */
+  officialOrigin: (id: string) => string | null;
+}
+
+/**
+ * The official relay endpoints to try for a host in priority order: the host's regions
+ * ranked by the whole path, the host's own urls as fallbacks, draining regions last,
+ * the user's selection first. Pinned regions are left out; this app cannot pin a
+ * certificate yet.
+ */
+export function rankedEndpoints(input: RankedEndpointsInput): string[] {
+  if (!input.includeOfficial) {
+    return [];
+  }
+  const allowed = (origins: string[]): string[] => {
+    if (input.hasRelayToken) {
+      return origins;
+    }
+    if (input.relayTokensFeature !== null && !input.relayTokensFeature) {
+      return origins;
+    }
+    return origins.filter((origin) => origin === input.main);
+  };
+  const official: string[] = [];
+  if (input.hostRegions !== null && input.hasRelayToken) {
+    const ranked = rankRegions(input.hostRegions, (region) => input.deviceRtt(region.origin));
+    for (const region of ranked) {
+      // A certificate-pinned region cannot be dialed until TLS pinning exists.
+      if (region.pin === null && !official.includes(region.origin)) {
+        official.push(region.origin);
+      }
+    }
+  }
+  const named: string[] = [];
+  for (const url of input.hostUrls) {
+    if (trustedRelay(url, input.main) && !named.includes(url)) {
+      named.push(url);
+    }
+  }
+  if (!named.includes(input.main) && trustedRelay(input.main, input.main)) {
+    named.push(input.main);
+  }
+  for (const origin of allowed(named)) {
+    if (!official.includes(origin)) {
+      official.push(origin);
+    }
+  }
+  if (official.length === 0) {
+    return official;
+  }
+  const ordered = official.map((origin, order) => {
+    const device = input.deviceRtt(origin);
+    let hostLeg: number | null = null;
+    if (input.hostRegions !== null) {
+      for (const leg of input.hostRegions) {
+        if (leg.region.origin === origin) {
+          hostLeg = leg.hostRtt;
+          break;
+        }
+      }
+    }
+    const full = device !== null && hostLeg !== null ? device + hostLeg : null;
+    return { origin, full, device, order };
+  }).sort((a, b) => {
+    const aDrained = input.isDrained(a.origin);
+    const bDrained = input.isDrained(b.origin);
+    if (aDrained !== bDrained) {
+      return aDrained ? 1 : -1;
+    }
+    if (a.full !== null && b.full !== null && a.full !== b.full) {
+      return a.full - b.full;
+    }
+    if (a.full === null && b.full !== null) {
+      return 1;
+    }
+    if (a.full !== null && b.full === null) {
+      return -1;
+    }
+    if (a.device !== null && b.device !== null && a.device !== b.device) {
+      return a.device - b.device;
+    }
+    if (a.device === null && b.device !== null) {
+      return 1;
+    }
+    if (a.device !== null && b.device === null) {
+      return -1;
+    }
+    return a.order - b.order;
+  }).map((entry) => entry.origin);
+  if (input.preference.kind === 'auto') {
+    return ordered;
+  }
+  const targetId = input.preference.id;
+  const targetOrigin = input.officialOrigin(targetId);
+  const index = ordered.findIndex((origin) => targetOrigin !== null && origin === targetOrigin);
+  if (index >= 0) {
+    const chosen = ordered.splice(index, 1)[0];
+    ordered.unshift(chosen);
+    return ordered;
+  }
+  const regionIndex = ordered.findIndex((origin) => {
+    if (targetId === 'main' && origin === input.main) {
+      return true;
+    }
+    if (input.hostRegions !== null) {
+      for (const leg of input.hostRegions) {
+        if (leg.region.origin === origin && leg.region.id === targetId) {
+          return true;
+        }
+      }
+    }
+    return false;
+  });
+  if (regionIndex >= 0) {
+    const chosen = ordered.splice(regionIndex, 1)[0];
+    ordered.unshift(chosen);
+  }
+  return ordered;
+}
+
+/** This device's round trip to one region in milliseconds, or null when it failed. */
+export type RegionPing = (origin: string) => Promise<number | null>;
+
+/** This device's round trips to the regions of a list, measured with bounded concurrency. */
+export async function measureRoundTrips(
+  origins: string[],
+  ping: RegionPing,
+  concurrency: number = MEASURE_CONCURRENCY
+): Promise<Map<string, number | null>> {
+  const times = new Map<string, number | null>();
+  const queue = origins.slice();
+  const worker = async (): Promise<void> => {
+    while (queue.length > 0) {
+      const origin = queue.shift();
+      if (origin === undefined) {
+        return;
+      }
+      let rtt: number | null = null;
+      try {
+        rtt = await ping(origin);
+      } catch {
+        rtt = null;
+      }
+      times.set(origin, rtt);
+    }
+  };
+  const workers: Promise<void>[] = [];
+  const count = Math.max(1, Math.min(concurrency, origins.length));
+  for (let i = 0; i < count; i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  return times;
+}
+
+/** The persisted copy of the list, `relay-regions.json`, for a cold start. */
+export interface RegionListCache {
+  version: 1;
+  signed: SignedRegionList | null;
+  etag: string | null;
+  serial: number;
+}
+
+/** The cache text a persisted list parses to, or null when it is not one. */
+export function parseRegionCache(text: string): RegionListCache | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const rec = objectOf(value);
+  if (rec === null || rec['version'] !== 1) {
+    return null;
+  }
+  const signed = rec['signed'] === null || rec['signed'] === undefined ? null : parseSignedRegionList(rec['signed']);
+  const etag = rec['etag'];
+  const serial = rec['serial'];
+  if (typeof serial !== 'number' || !Number.isSafeInteger(serial) ||
+    (etag !== null && etag !== undefined && typeof etag !== 'string') ||
+    (rec['signed'] !== null && rec['signed'] !== undefined && signed === null)) {
+    return null;
+  }
+  return { version: 1, signed, etag: typeof etag === 'string' ? etag : null, serial };
+}
+
+export function serializeRegionCache(cache: RegionListCache): string {
+  return JSON.stringify({
+    version: 1,
+    signed: cache.signed === null ? null : {
+      key: cache.signed.key, payload: cache.signed.payload, signature: cache.signed.signature,
+    },
+    etag: cache.etag,
+    serial: cache.serial,
+  });
+}

@@ -530,6 +530,12 @@ export function parseDeviceToRelay(text: unknown): DeviceToRelay | null {
   return out;
 }
 
+/** Whether a text message from the relay on a joined device's socket is `drain`. */
+export function isRelayDrainMessage(text: string): boolean {
+  const message = parseJsonObject(text);
+  return message !== null && message['type'] === 'drain';
+}
+
 export function connectMessage(token: string | null): DeviceToRelay {
   const out: DeviceToRelay = {
     type: 'connect',
