@@ -46,7 +46,7 @@ import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
-import type { ArtifactContent, PublishedArtifactMark, AttachmentRecord, ConversationSearch, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate, SearchRoutine } from './LiveSessions';
+import type { ArtifactContent, PublishedArtifactMark, AttachmentRecord, ConversationSearch, HostFolderListing, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate, SearchRoutine } from './LiveSessions';
 import { HostSessions } from './HostSessions';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
@@ -1166,6 +1166,30 @@ export class AppStore {
       if ((error as Error).message.includes('unknown_method')) { return []; }
       throw error instanceof Error ? error : new Error('Host request failed');
     }
+  }
+
+  async listFolder(hostId: string, path: string): Promise<HostFolderListing> {
+    const client = this.clients.get(hostId);
+    if (!client) throw new Error('Host is offline');
+    const listing = (await client.call(client.wire.listFolder(path))).folderListing;
+    if (!listing) throw new Error('Missing folder listing');
+    return listing;
+  }
+
+  async listDrives(hostId: string): Promise<string[]> {
+    const client = this.clients.get(hostId);
+    if (!client) throw new Error('Host is offline');
+    const roots = (await client.call(client.wire.listDrives())).driveRoots;
+    if (!roots) throw new Error('Missing drive listing');
+    return roots;
+  }
+
+  async addProject(hostId: string, path: string): Promise<LiveProject> {
+    const client = this.clients.get(hostId);
+    if (!client) throw new Error('Host is offline');
+    const project = (await client.call(client.wire.addProject(path))).projects?.[0];
+    if (!project) throw new Error('Missing project in host response');
+    return project;
   }
 
   // Opens the prepared session New session's menus read their options from. Hosts before

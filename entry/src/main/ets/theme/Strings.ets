@@ -293,6 +293,16 @@ export interface KettuStrings {
   // New session composer & menus (Kettu for iOS NewSessionView / ModelMenu / ModeMenu)
   nsDescribeTask: string;
   nsNoComputer: string;
+  nsBrowseFolder: string;
+  nsFolderNote: string;
+  nsFolderHome: string;
+  nsFolderDrives: string;
+  nsFolderCount: string;
+  nsFolderUp: string;
+  nsFolderOpen: string;
+  nsFolderTarget: string;
+  nsFolderFailed: string;
+  nsFolderClose: string;
   nsNoProject: string;
   nsLocal: string;
   nsPermissionMode: string;
@@ -589,6 +599,16 @@ const EN_STRINGS: KettuStrings = {
 
   nsDescribeTask: 'Describe a task…',
   nsNoComputer: 'No computer',
+  nsBrowseFolder: 'Open a folder on {host}…',
+  nsFolderNote: 'The project stays on {host}. The agent reads and writes it there.',
+  nsFolderHome: 'Home',
+  nsFolderDrives: 'This PC',
+  nsFolderCount: 'Folders',
+  nsFolderUp: 'Parent folder',
+  nsFolderOpen: 'Open',
+  nsFolderTarget: 'Will open',
+  nsFolderFailed: 'Could not read this folder.',
+  nsFolderClose: 'Close',
   nsNoProject: 'No project',
   nsLocal: 'Local',
   nsPermissionMode: 'Permission mode',
@@ -885,6 +905,16 @@ const ZH_STRINGS: KettuStrings = {
 
   nsDescribeTask: '描述一个任务…',
   nsNoComputer: '无电脑',
+  nsBrowseFolder: '打开 {host} 上的文件夹…',
+  nsFolderNote: '项目保留在 {host} 上，智能体会在那里读写文件。',
+  nsFolderHome: '首页',
+  nsFolderDrives: '此电脑',
+  nsFolderCount: '文件夹',
+  nsFolderUp: '上一级文件夹',
+  nsFolderOpen: '打开',
+  nsFolderTarget: '将打开',
+  nsFolderFailed: '无法读取此文件夹。',
+  nsFolderClose: '关闭',
   nsNoProject: '无项目',
   nsLocal: '本地',
   nsPermissionMode: '权限模式',

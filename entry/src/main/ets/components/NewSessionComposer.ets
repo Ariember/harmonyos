@@ -363,6 +363,8 @@ export struct ComposerMenuLayer {
   @Prop canAttach: boolean = false;
   onPick: (id: string, value: string | boolean) => void = () => {};
   onChooseHost: (hostId: string) => void = () => {};
+  @Prop canBrowse: boolean = false;
+  onBrowseFolder: () => void = () => {};
   onChooseProject: (path: string | null) => void = () => {};
   onChooseAgent: (agentId: string) => void = () => {};
   onPickCommand: (command: SessionCommand) => void = () => {};
@@ -694,6 +696,16 @@ export struct ComposerMenuLayer {
             ForEach(this.projectsList, (project: LiveProject) => {
               this.ProjectRow(project);
             }, (project: LiveProject): string => project.path);
+            Divider().color(this.palette.line);
+            Row({ space: 11 }) {
+              KettuIcon({ icon: 'folder-open', iconSize: 18, tint: this.palette.iconInk });
+              Text(this.strings.nsBrowseFolder.replace('{host}', this.host?.name ?? ''))
+                .fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+            }
+            .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+            .enabled(this.canBrowse).opacity(this.canBrowse ? 1 : 0.5)
+            .onClick(() => { this.onClose(); this.onBrowseFolder(); });
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start);

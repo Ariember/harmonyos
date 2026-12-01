@@ -99,6 +99,8 @@ export interface LiveSessionUpdate {
   conversationSearch?: ConversationSearch;
   routines?: SearchRoutine[];
   // A project registered on the host, from projects.list.
+  folderListing?: HostFolderListing;
+  driveRoots?: string[];
   projects?: LiveProject[];
   // The id and config of the session sessions.prepare opened, as New session's menus show them.
   preparedSessionId?: string;
@@ -109,6 +111,12 @@ export interface LiveSessionUpdate {
   ack?: LiveSessionAck;
   error?: LiveSessionError;
   resyncSessionId?: string;
+}
+
+export interface HostFolderListing {
+  folder: string;
+  children: string[];
+  readable: boolean;
 }
 
 export interface LiveProject {
@@ -544,6 +552,14 @@ export class LiveSessions {
     return this.request('sessions.discard', { sessionId: identifier(sessionId) });
   }
 
+  listFolder(path: string): LiveSessionRequest {
+    return this.request('paths.complete', { path });
+  }
+
+  listDrives(): LiveSessionRequest { return this.request('paths.drives'); }
+
+  addProject(path: string): LiveSessionRequest { return this.request('projects.add', { path }); }
+
   listProjects(): LiveSessionRequest {
     return this.request('projects.list');
   }
@@ -886,9 +902,20 @@ export class LiveSessions {
       const prepared = optionalObject(raw.prepared);
       return { preparedSessionId: identifier(raw.id), preparedConfig: configOptions(prepared?.config) };
     }
-    if (request.method === 'projects.list') {
+    if (request.method === 'paths.complete') {
+      const raw = object(result);
+      const entries = array(raw.entries).map(object);
+      return { folderListing: {
+        folder: identifier(raw.folder),
+        children: entries.filter(entry => entry.kind === 'folder').map(entry => identifier(entry.name))
+          .filter(name => !name.startsWith('.')),
+        readable: optionalObject(raw.exact)?.kind === 'folder' || entries.length > 0,
+      } };
+    }
+    if (request.method === 'paths.drives') return { driveRoots: array(result).map(identifier) };
+    if (request.method === 'projects.list' || request.method === 'projects.add') {
       const projects: LiveProject[] = [];
-      for (const value of array(result)) {
+      for (const value of request.method === 'projects.add' ? [result] : array(result)) {
         const project = object(value);
         const path = text(project.path);
         if (path.length === 0 || project.missing === true) continue;
