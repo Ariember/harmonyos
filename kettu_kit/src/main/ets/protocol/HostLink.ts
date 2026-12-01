@@ -421,6 +421,7 @@ export class HostLink {
       if (target.failure !== null) throw target.failure;
       this.candidates.delete(target);
       this.moving = false;
+      from.finishDownloads();
       if (keep && from.failure === null && target.resumedRequest !== undefined) {
         this.standby?.disconnect();
         this.standby = from;

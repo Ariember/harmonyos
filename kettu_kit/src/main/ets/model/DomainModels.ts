@@ -266,6 +266,11 @@ export interface ArtifactSummary {
   id: string;
   title: string;
   hostName: string;
-  kind: 'page' | 'document' | 'canvas';
+  hostId: string;
+  kind: 'page' | 'document' | 'slides' | 'canvas';
+  version: number;
+  project: string;
+  sessionId: string;
+  writing: boolean;
   updatedAt: number;
 }
