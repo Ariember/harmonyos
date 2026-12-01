@@ -38,6 +38,11 @@ import type { AppLanguage } from '../theme/Strings';
 import { readDraft, writeDraft } from './DraftStore';
 import type { HeldMessage, SessionDraft } from './DraftStore';
 import type { OptimisticReceipt } from './OptimisticSend';
+import {
+  APPEARANCE_KEY_LANGUAGE, APPEARANCE_KEY_REDUCE_MOTION, APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
+  APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, loadAppearancePrefs, writeAppearancePref,
+} from './AppearancePrefs';
+import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
 
 export const NEW_SESSION_DRAFT = 'new-session';
 
@@ -89,7 +94,11 @@ export class AppStore {
   // Set once the onboarding is left (paired or "Skip for now"), as Android's finishWelcome().
   onboardingFinished: boolean = false;
   onboardingStep: OnboardingStep = 'welcome';
+  // The picked text size step; while textSizeFollowsSystem holds it sits at the neutral step and
+  // the fp scale of the system carries the size alone (TextSizeChoice on iOS).
   textSizeIndex: number = 2;
+  textSizeFollowsSystem: boolean = true;
+  reduceMotion: boolean = false;
   relayUrl: string = RELAY_URL;
 
   hosts: HostSummary[] = [];
@@ -161,6 +170,57 @@ export class AppStore {
 
   finishOnboarding(): void {
     this.onboardingFinished = true;
+  }
+
+  // Appearance preferences persisted in kettu-appearance (AppearancePrefs). Every setter writes
+  // at once; loadAppearance restores them before the first frame.
+  loadAppearance(): void {
+    const prefs = loadAppearancePrefs();
+    if (prefs.theme === 'light' || prefs.theme === 'dark') {
+      this.themePreference = prefs.theme;
+    }
+    if (prefs.language === 'zh-CN' || prefs.language === 'en') {
+      this.languagePreference = prefs.language;
+    }
+    const steps = TEXT_SCALE_STEPS.length;
+    // Following the system always draws at the neutral step; the fp scale carries the size alone.
+    this.textSizeIndex = prefs.textSizeFollowsSystem ? 2 :
+      Math.max(0, Math.min(steps - 1, Math.round(prefs.textSizeIndex)));
+    this.textSizeFollowsSystem = prefs.textSizeFollowsSystem;
+    this.reduceMotion = prefs.reduceMotion;
+    setTextSizePinned(!prefs.textSizeFollowsSystem);
+  }
+
+  setThemePreference(pref: ThemePreference): void {
+    this.themePreference = pref;
+    writeAppearancePref(APPEARANCE_KEY_THEME, pref);
+  }
+
+  setLanguagePreference(pref: LanguagePreference): void {
+    this.languagePreference = pref;
+    writeAppearancePref(APPEARANCE_KEY_LANGUAGE, pref);
+  }
+
+  // Picking a step pins it, as dragging the slider does on iOS.
+  pinTextSize(stepIndex: number): void {
+    const steps = TEXT_SCALE_STEPS.length;
+    this.textSizeIndex = Math.max(0, Math.min(steps - 1, Math.round(stepIndex)));
+    this.textSizeFollowsSystem = false;
+    setTextSizePinned(true);
+    writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_INDEX, this.textSizeIndex);
+    writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM, false);
+  }
+
+  followSystemTextSize(): void {
+    this.textSizeFollowsSystem = true;
+    this.textSizeIndex = 2;
+    setTextSizePinned(false);
+    writeAppearancePref(APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM, true);
+  }
+
+  setReduceMotion(on: boolean): void {
+    this.reduceMotion = on;
+    writeAppearancePref(APPEARANCE_KEY_REDUCE_MOTION, on);
   }
 
   get needsYouTotal(): number {

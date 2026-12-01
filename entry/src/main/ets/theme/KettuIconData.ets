@@ -6,7 +6,7 @@ export interface IconPathData {
   filled: boolean;
 }
 
-export type KettuIconKey = 'back' | 'check' | 'check-circle' | 'chevron-down' | 'chevron-right' | 'close' | 'external' | 'globe' | 'language' | 'link' | 'lock' | 'scan' | 'shield-check' | 'sessions' | 'bot' | 'artifacts' | 'usage' | 'plus' | 'edit' | 'layers' | 'chevron-up' | 'overview' | 'search' | 'user' | 'folder' | 'branch' | 'chat' | 'stop' | 'filter' | 'phone' | 'bell' | 'appearance' | 'apps' | 'database' | 'relay' | 'bug' | 'help' | 'sparkles' | 'download' | 'info' | 'computer' | 'github' | 'star' | 'marketplace' | 'routines' | 'settings' | 'alert' | 'pin' | 'more';
+export type KettuIconKey = 'back' | 'check' | 'check-circle' | 'chevron-down' | 'chevron-right' | 'close' | 'external' | 'globe' | 'language' | 'link' | 'lock' | 'scan' | 'shield-check' | 'sessions' | 'bot' | 'artifacts' | 'usage' | 'plus' | 'edit' | 'layers' | 'chevron-up' | 'overview' | 'search' | 'user' | 'folder' | 'branch' | 'chat' | 'stop' | 'filter' | 'phone' | 'bell' | 'appearance' | 'apps' | 'database' | 'relay' | 'bug' | 'help' | 'sparkles' | 'download' | 'info' | 'computer' | 'github' | 'star' | 'marketplace' | 'routines' | 'settings' | 'alert' | 'pin' | 'more' | 'activity';
 
 export const KETTU_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, IconPathData[]>([
   ['back', [
@@ -152,6 +152,12 @@ export const KETTU_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, Ico
   ['appearance', [
     { d: 'M3.89089 20.8727L3 21L3.12727 20.1091C3.32086 18.754 3.41765 18.0764 3.71832 17.4751C4.01899 16.8738 4.50296 16.3898 5.47091 15.4218L16.9827 3.91009C17.4062 3.48654 17.618 3.27476 17.8464 3.16155C18.2811 2.94615 18.7914 2.94615 19.2261 3.16155C19.4546 3.27476 19.6663 3.48654 20.0899 3.91009C20.5135 4.33365 20.7252 4.54543 20.8385 4.77389C21.0539 5.20856 21.0539 5.71889 20.8385 6.15356C20.7252 6.38201 20.5135 6.59379 20.0899 7.01735L8.57816 18.5291C7.61022 19.497 7.12625 19.981 6.52491 20.2817C5.92357 20.5823 5.246 20.6791 3.89089 20.8727Z', strokeWidth: 1.5, filled: false },
     { d: 'M6 15L9 18M8.5 12.5L11.5 15.5', strokeWidth: 1.5, filled: false },
+  ]],
+  // iOS Appearance's "reduce motion" glyph (activity): a zigzag in a rounded square, added by
+  // hand since the Hugeicons set this file is generated from has no match.
+  ['activity', [
+    { d: 'M8 3H16C18.7614 3 21 5.23858 21 8V16C21 18.7614 18.7614 21 16 21H8C5.23858 21 3 18.7614 3 16V8C3 5.23858 5.23858 3 8 3Z', strokeWidth: 1.5, filled: false },
+    { d: 'M7.5 14.5L10 12L12 14L16.5 9.5', strokeWidth: 1.5, filled: false },
   ]],
   ['apps', [
     { d: 'M13.6903 19.4567C13.5 18.9973 13.5 18.4149 13.5 17.25C13.5 16.0851 13.5 15.5027 13.6903 15.0433C13.944 14.4307 14.4307 13.944 15.0433 13.6903C15.5027 13.5 16.0851 13.5 17.25 13.5C18.4149 13.5 18.9973 13.5 19.4567 13.6903C20.0693 13.944 20.556 14.4307 20.8097 15.0433C21 15.5027 21 16.0851 21 17.25C21 18.4149 21 18.9973 20.8097 19.4567C20.556 20.0693 20.0693 20.556 19.4567 20.8097C18.9973 21 18.4149 21 17.25 21C16.0851 21 15.5027 21 15.0433 20.8097C14.4307 20.556 13.944 20.0693 13.6903 19.4567Z', strokeWidth: 1.5, filled: false },

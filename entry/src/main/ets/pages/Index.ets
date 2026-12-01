@@ -203,6 +203,7 @@ struct Index {
     const font = this.getUIContext().getFont();
     font.registerFont({ familyName: SERIF_FONT_FAMILY, familySrc: $rawfile('fonts/source_serif_4.ttf') });
     font.registerFont({ familyName: MONO_FONT_FAMILY, familySrc: $rawfile('fonts/jetbrains_mono.ttf') });
+    this.store.loadAppearance();
     this.syncStatusBar();
     this.syncHostForeground();
     this.syncHostNetwork();
