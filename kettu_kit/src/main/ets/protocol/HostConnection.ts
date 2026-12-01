@@ -10,6 +10,7 @@ import {
 } from './ProtocolTypes';
 import type { AckMessage, DeviceDescriptor, DirectAddress, HostRelay, PaceMessage, ResumeRequest } from './ProtocolTypes';
 import { parseHostRelay, RELAY_URL, trustedRelay } from './Relay';
+import { pinnedTarget } from './RelayPin';
 import type { FrameTransport, TransportDialer } from '../transport/Transport';
 
 export interface PairedHost {
@@ -414,7 +415,7 @@ export class HostConnection {
           // The resolver's list is trusted by the trust-domain rule; a host's own relay is
           // outside that domain by design and stays dialable, as before the resolver existed.
           urls = this.options.resolveRelayEndpoints(relay).filter((url: string) =>
-            trustedRelay(url, RELAY_URL) || url === relay.own?.url);
+            trustedRelay(url, RELAY_URL) || pinnedTarget(url) !== null || url === relay.own?.url);
         } else if (relay.pin === undefined) {
           urls = relay.urls.slice();
           if (relay.own !== undefined && relay.own.pin === undefined && !urls.includes(relay.own.url)) {
@@ -427,7 +428,9 @@ export class HostConnection {
             kind: 'relay', delay: index * 2000, origin: url,
             dial: async (): Promise<FrameTransport> => {
               const getToken = this.options.getRelayToken;
-              const takes = trustedRelay(url, RELAY_URL) && getToken !== undefined;
+              // Pinned bare-IP nodes take the relay token only, like the trusted domains; the
+              // pin, not a CA, is what proves the node, and the token is scoped to relays.
+              const takes = (trustedRelay(url, RELAY_URL) || pinnedTarget(url) !== null) && getToken !== undefined;
               let token = takes ? await (getToken as (refused?: string) => Promise<string | null>)() : null;
               if (this.ended !== null) throw this.ended;
               try {

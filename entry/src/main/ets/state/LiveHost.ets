@@ -5,6 +5,14 @@ import {
   HarmonyTransportDialer, LiveHostCallbacks, LiveHostOptions, PairedHost, parsePairingLink,
   registerHarmonyCrypto, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@kettu/kit';
+import { relayRegions } from './RelayRegionStore';
+
+/** A dialer that pins certificate-pinned relay nodes against the verified region list. */
+function regionPinningDialer(): HarmonyTransportDialer {
+  const dialer = new HarmonyTransportDialer();
+  dialer.pinOf = (origin: string): string | null => relayRegions.pinOf(origin);
+  return dialer;
+}
 
 export { LiveHostCallbacks, LiveHostOptions, PairedHost } from '@kettu/kit';
 
@@ -111,7 +119,7 @@ export class LiveHost {
       const key: X25519KeyPair = await currentCryptoPrimitives().importX25519KeyPair(privateKey);
       this.checkActive(generation);
       let known = JSON.stringify(host);
-      const link = new HostLink(new HarmonyTransportDialer(), this.options, {
+      const link = new HostLink(regionPinningDialer(), this.options, {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
@@ -199,7 +207,7 @@ export class LiveHost {
         }
       },
     };
-    const connection = new HostConnection(new HarmonyTransportDialer(), this.options, callbacks,
+    const connection = new HostConnection(regionPinningDialer(), this.options, callbacks,
       new HarmonyChannelCompression());
     this.connection = connection;
     return connection;

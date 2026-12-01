@@ -240,7 +240,7 @@ test('rankedEndpoints orders by whole path, pushes drained last and hoists the s
   assert.equal(rankedEndpoints(chosenMain)[0], MAIN);
 });
 
-test('rankedEndpoints falls back to host urls, gates tokens and drops pinned regions', () => {
+test('rankedEndpoints falls back to host urls, gates tokens and keeps pinned regions', () => {
   const { hk, sh } = fixtureRegions();
   const noHostRegions = rankedInput({ hostRegions: null, hostUrls: ['https://eu.kettu.sh'] });
   assert.deepEqual(rankedEndpoints(noHostRegions), ['https://eu.kettu.sh', MAIN]);
@@ -257,7 +257,8 @@ test('rankedEndpoints falls back to host urls, gates tokens and drops pinned reg
     hostRegions: [{ region: pinned, hostRtt: 1 }, { region: hk, hostRtt: 20 }, { region: sh, hostRtt: 30 }],
     deviceRtt: () => null,
   });
-  assert.equal(rankedEndpoints(withPinned).includes(pinned.origin), false);
+  // Certificate-pinned regions are dialed with SPKI pinning, not dropped.
+  assert.equal(rankedEndpoints(withPinned).includes(pinned.origin), true);
 });
 
 test('measureRoundTrips measures every region with bounded concurrency', async () => {

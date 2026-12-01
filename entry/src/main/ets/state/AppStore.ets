@@ -1064,7 +1064,9 @@ export class AppStore {
         { name: this.chosenDeviceName || model, model },
         accountSession.state.reading?.account.id,
       ), async () => {
-        return dialAccountHost(target, new HarmonyTransportDialer(), {
+        const dialer = new HarmonyTransportDialer();
+        dialer.pinOf = (origin: string): string | null => relayRegions.pinOf(origin);
+        return dialAccountHost(target, dialer, {
           getRelayToken: async (refused: string): Promise<string | null> =>
             (await accountSession.relayToken(refused))?.token ?? null,
         });

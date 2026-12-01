@@ -268,7 +268,9 @@ export struct ConnectionSettings {
   @Builder
   private AutomaticRow() {
     Row({ space: 12 }) {
-      this.Radio(this.regions.preference === 'auto');
+      // Selection is read inside the builder bodies: a boolean computed here freezes at
+      // first render in ArkUI V1 (see the reactivity-traps memory entry).
+      this.Radio('auto');
       Column({ space: 1 }) {
         Text(this.strings.connAutomatic)
           .fontSize(scaledFont(16, this.store.textSizeIndex))
@@ -292,7 +294,7 @@ export struct ConnectionSettings {
   @Builder
   private RegionRow(row: RelayRegionRow) {
     Row({ space: 12 }) {
-      this.Radio(this.regions.preference === `official:${row.id}`);
+      this.Radio(`official:${row.id}`);
       Text(this.regionName(row))
         .fontSize(scaledFont(16, this.store.textSizeIndex))
         .fontColor(this.palette.ink)
@@ -325,15 +327,15 @@ export struct ConnectionSettings {
   }
 
   @Builder
-  private Radio(selected: boolean) {
+  private Radio(kind: string) {
     Stack({ alignContent: Alignment.Center }) {
       Circle()
         .width(20)
         .height(20)
-        .fill(selected ? this.palette.control : Color.Transparent)
+        .fill(this.regions.preference === kind ? this.palette.control : Color.Transparent)
         .stroke(this.palette.control)
-        .strokeWidth(selected ? 0 : 1.5);
-      if (selected) {
+        .strokeWidth(this.regions.preference === kind ? 0 : 1.5);
+      if (this.regions.preference === kind) {
         KettuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
       }
     }

@@ -512,8 +512,7 @@ export interface RankedEndpointsInput {
 /**
  * The official relay endpoints to try for a host in priority order: the host's regions
  * ranked by the whole path, the host's own urls as fallbacks, draining regions last,
- * the user's selection first. Pinned regions are left out; this app cannot pin a
- * certificate yet.
+ * the user's selection first. Certificate-pinned regions are dialed with SPKI pinning.
  */
 export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   if (!input.includeOfficial) {
@@ -532,8 +531,7 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   if (input.hostRegions !== null && input.hasRelayToken) {
     const ranked = rankRegions(input.hostRegions, (region) => input.deviceRtt(region.origin));
     for (const region of ranked) {
-      // A certificate-pinned region cannot be dialed until TLS pinning exists.
-      if (region.pin === null && !official.includes(region.origin)) {
+      if (!official.includes(region.origin)) {
         official.push(region.origin);
       }
     }

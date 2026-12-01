@@ -474,7 +474,7 @@ export class AccountSession {
     } catch (error) {
       if (generation === this.generation) {
         if (this.cancel()) {
-          this.publish(this.errorCode(error as Error));
+          this.publish(this.errorCode(error as Error, true));
         }
       }
     }
@@ -550,7 +550,7 @@ export class AccountSession {
       this.publish();
     } catch (error) {
       if (generation === this.generation) {
-        this.publish(this.errorCode(error as Error));
+        this.publish(this.errorCode(error as Error, true));
       }
       if (tokens !== null) {
         await this.revokeUnused(tokens.refreshToken);
@@ -779,11 +779,21 @@ export class AccountSession {
       this.relay = null;
       this.dirty = false;
     }
-    this.publish(this.errorCode(error));
+    this.publish(this.errorCode(error as Error));
   }
 
-  private errorCode(error: Error): string {
-    return error instanceof AccountError ? (error.code === 'cancelled' ? '' : error.code) : 'service';
+  private errorCode(error: Error, surfacingNetwork: boolean = false): string {
+    if (error instanceof AccountError) {
+      // A network failure of a background check keeps the sign-in without surfacing an error,
+      // as Kettu for iOS does: the cached reading stays on screen and the next foreground check
+      // retries, instead of a red banner the user can do nothing about between two connectivity
+      // hiccups. A network failure of an action the user just took still tells them.
+      if (error.code === 'cancelled' || (error.code === 'network' && !surfacingNetwork)) {
+        return '';
+      }
+      return error.code;
+    }
+    return 'service';
   }
 
   private async revokeUnused(token: string): Promise<void> {

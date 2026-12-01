@@ -14,6 +14,7 @@ import {
   RelayPreference, relayPreferenceRaw, RelayRegionsMessage, RELAY_URL, serializeRegionCache,
   SignedRegionList, verifySignedRegionList,
 } from '@kettu/kit';
+import { pinnedPing } from '@kettu/kit';
 
 export const RELAY_REGION_STATE_KEY: string = 'kettu_relay_region_state';
 
@@ -429,8 +430,7 @@ class RelayRegionStore {
     const list = this.list;
     if (list !== null) {
       for (const region of list.regions) {
-        // A certificate-pinned region is skipped until TLS pinning exists.
-        if (region.pin === null && !origins.includes(region.origin)) {
+        if (!origins.includes(region.origin)) {
           origins.push(region.origin);
         }
       }
@@ -439,6 +439,20 @@ class RelayRegionStore {
       origins.unshift(RELAY_URL);
     }
     return origins;
+  }
+
+  /** The SPKI pin of one official relay origin, or null when it is not certificate-pinned. */
+  pinOf(origin: string): string | null {
+    const list = this.list;
+    if (list === null) {
+      return null;
+    }
+    for (const region of list.regions) {
+      if (region.origin === origin) {
+        return region.pin;
+      }
+    }
+    return null;
   }
 
   private async measureOrigins(origins: string[]): Promise<void> {
@@ -462,6 +476,11 @@ class RelayRegionStore {
 
   /** Two consecutive GETs of /v1/ping on one connection; the second one is timed. */
   private async ping(origin: string): Promise<number | null> {
+    const pin = this.pinOf(origin);
+    if (pin !== null) {
+      // A certificate-pinned node answers no trusted CA: its ping runs over the pinned socket.
+      return pinnedPing(origin, pin, REGION_TIMING.pingTimeout);
+    }
     const request = http.createHttp();
     try {
       const options: http.HttpRequestOptions = {
@@ -493,12 +512,7 @@ class RelayRegionStore {
     const list = this.list;
     if (list !== null) {
       for (const region of list.regions) {
-        // A certificate-pinned region is neither dialed nor measured this round, so the
-        // node list does not offer it for selection.
-        if (region.pin !== null) {
-          continue;
-        }
-        rows.push(this.rowOf(region.id, region.origin, region.name, region.names, region.state, false));
+        rows.push(this.rowOf(region.id, region.origin, region.name, region.names, region.state, region.pin !== null));
       }
     }
     if (!rows.some((row: RelayRegionRow): boolean => row.origin === RELAY_URL)) {
