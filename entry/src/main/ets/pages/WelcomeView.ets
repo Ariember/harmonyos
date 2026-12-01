@@ -258,11 +258,11 @@ export struct WelcomeView {
       .contentFontColor(this.palette.ink)
       .onChange((selected: boolean) => {
         if (selected) {
-          this.store.languagePreference = code;
+          this.store.setLanguagePreference(code);
         }
       })
       .onClick(() => {
-        this.store.languagePreference = code;
+        this.store.setLanguagePreference(code);
       });
   }
 

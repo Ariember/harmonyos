@@ -10,10 +10,13 @@ import { registerHarmonyCrypto } from '@kettu/kit';
 import { accountSession, initializeAccount } from '../state/AccountState';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
+import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { setSystemFontScale } from '../theme/Typography';
 
 export const PENDING_PAIRING_LINK_KEY = 'kettu_pending_pairing_link';
 export const SYSTEM_DARK_MODE_KEY = 'kettu_system_dark_mode';
 export const SYSTEM_LANGUAGE_KEY = 'kettu_system_language';
+export const SYSTEM_FONT_SCALE_KEY = 'kettu_system_font_scale';
 export const TOP_INSET_KEY = 'kettu_top_inset';
 export const BOTTOM_INSET_KEY = 'kettu_bottom_inset';
 export const MAIN_WINDOW_KEY = 'kettu_main_window';
@@ -28,9 +31,11 @@ export default class EntryAbility extends UIAbility {
     initializeAccount(this.context.filesDir);
     initializeDeviceCache(this.context.cacheDir);
     initializeDrafts(this.context);
+    initializeAppearancePrefs(this.context);
     this.observeNetwork();
     void accountSession.completeSignIn(want.uri ?? '');
     this.syncColorMode(this.context.config);
+    this.syncFontScale(this.context.config);
     this.syncLanguage();
     this.capturePairingUri(want);
   }
@@ -80,7 +85,16 @@ export default class EntryAbility extends UIAbility {
 
   onConfigurationUpdate(newConfig: Configuration): void {
     this.syncColorMode(newConfig);
+    this.syncFontScale(newConfig);
     this.syncLanguage();
+  }
+
+  // fp font sizes already scale with the system; the scale itself positions Appearance's slider
+  // and compensates a pinned size. It also goes into AppStorage so the settings page redraws.
+  private syncFontScale(config: Configuration): void {
+    const scale = config.fontSizeScale ?? 1;
+    setSystemFontScale(scale);
+    AppStorage.setOrCreate<number>(SYSTEM_FONT_SCALE_KEY, scale);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

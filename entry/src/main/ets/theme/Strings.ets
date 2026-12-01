@@ -106,6 +106,17 @@ export interface KettuStrings {
   settingsAbout: string;
   settingsEncryptionNote: string;
 
+  // Appearance page (Kettu for iOS AppearanceView): text size header/footer and sample,
+  // reduced motion, app icon and language rows.
+  textSizeAsInSystem: string;
+  textSizeUseSystem: string;
+  textSizeFooter: string;
+  textSizeSampleUser: string;
+  textSizeSampleReply: string;
+  reduceMotion: string;
+  appIconUnsupported: string;
+  languageFooter: string;
+
   // Home shell & You screen (Kettu for Android HomeScreen / YouScreen)
   greetMorning: string;
   greetAfternoon: string;
@@ -343,6 +354,14 @@ const EN_STRINGS: KettuStrings = {
   settingsRelayUrl: 'Relay server',
   settingsAbout: 'About Kettu for HarmonyOS',
   settingsEncryptionNote: 'Noise_IK / IKpsk1 end-to-end encryption · AGPL-3.0 open source',
+  textSizeAsInSystem: '%s, as in system',
+  textSizeUseSystem: 'Use system size',
+  textSizeFooter: 'Follows the text size in system settings until you move it. Replies, lists and menus scale together.',
+  textSizeSampleUser: 'Add a `--json` flag to the report.',
+  textSizeSampleReply: 'The report command now takes `--json`. It prints the same rows the table shows.',
+  reduceMotion: 'Reduce motion',
+  appIconUnsupported: 'Alternate icons are an AppGallery feature; they are not available in this build',
+  languageFooter: 'Agents keep answering in the language you write to them.',
 
   greetMorning: 'Good morning',
   greetAfternoon: 'Good afternoon',
@@ -575,6 +594,14 @@ const ZH_STRINGS: KettuStrings = {
   settingsRelayUrl: '中继服务器',
   settingsAbout: '关于 Kettu 鸿蒙版',
   settingsEncryptionNote: 'Noise_IK / IKpsk1 端到端加密 · AGPL-3.0 开源',
+  textSizeAsInSystem: '%s，跟随系统',
+  textSizeUseSystem: '使用系统字号',
+  textSizeFooter: '跟随系统设置里的文字大小，直到你拖动它。回复、列表和菜单一起缩放。',
+  textSizeSampleUser: '给 report 加一个 `--json` 参数。',
+  textSizeSampleReply: 'report 命令现在支持 `--json`，输出的行和表格里显示的一样。',
+  reduceMotion: '减弱动态效果',
+  appIconUnsupported: '自定义图标是应用市场特性，此安装方式不支持',
+  languageFooter: '智能体仍会用你发消息的语言回复。',
 
   greetMorning: '早上好',
   greetAfternoon: '下午好',
@@ -714,4 +741,14 @@ const ZH_STRINGS: KettuStrings = {
 
 export function stringsFor(lang: AppLanguage): KettuStrings {
   return lang === 'zh-CN' ? ZH_STRINGS : EN_STRINGS;
+}
+
+// The seven text size steps named as iOS Settings names them, for the "follows the system" header.
+const EN_SIZE_NAMES: string[] = ['Extra small', 'Small', 'Medium', 'Large', 'Extra large', 'Extra extra large', 'Largest'];
+const ZH_SIZE_NAMES: string[] = ['最小', '较小', '标准', '较大', '大', '特大', '最大'];
+
+export function textSizeStepName(lang: AppLanguage, stepIndex: number): string {
+  const names = lang === 'zh-CN' ? ZH_SIZE_NAMES : EN_SIZE_NAMES;
+  const clamped = Math.max(0, Math.min(names.length - 1, stepIndex));
+  return names[clamped];
 }

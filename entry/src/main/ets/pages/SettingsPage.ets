@@ -3,18 +3,23 @@
 // About sub pages. Rows that lead to features the HarmonyOS app does not have yet show a toast.
 
 import { common } from '@kit.AbilityKit';
+import { display, PathShape } from '@kit.ArkUI';
 import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import type { HostSummary } from '@kettu/kit';
+import { parseMarkdown } from '@kettu/kit';
 import type { AppStore, LanguagePreference, ThemePreference } from '../state/AppStore';
 import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
 import { AccountViewState, initialAccountState } from '../state/AccountSession';
 import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
+import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
-import { KettuType, MONO_FONT_FAMILY, scaledFont, TEXT_SCALE_STEPS } from '../theme/Typography';
+import { textSizeStepName } from '../theme/Strings';
+import { KettuType, MONO_FONT_FAMILY, scaledFont, systemScaleStepIndex, TEXT_SCALE_STEPS } from '../theme/Typography';
 import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
+import { MarkdownText } from '../components/MarkdownText';
 
 export type YouSubPage = 'none' | 'appearance' | 'language' | 'about' | 'storage' | 'help';
 
@@ -57,6 +62,7 @@ const STORAGE_COLORS: StorageColors = {
 @Component
 export struct SettingsPage {
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
+  @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
@@ -71,9 +77,16 @@ export struct SettingsPage {
   @State starred: boolean = false;
   @State storageSizes: StorageSizes = { sessions: -1, artifacts: -1, icons: -1 };
   @State storageClearing: string = '';
+  // The text size slider thumb while it is dragged or waiting to be applied on release (iOS does
+  // the same: the whole interface redraws at a new size, so it waits for the drag to end).
+  @State sliderPos: number = 2;
+  // Measured vp width of a color mode preview, for the System one's diagonal clip path.
+  @State previewWidth: number = 0;
 
   aboutToAppear(): void {
     this.measureStorage();
+    this.sliderPos = this.store.textSizeFollowsSystem ?
+      systemScaleStepIndex(this.systemFontScale) : this.store.textSizeIndex;
   }
 
   private isZh(): boolean {
@@ -422,29 +435,7 @@ export struct SettingsPage {
       this.subPage = 'appearance';
     });
     this.RowDivider();
-    Row({ space: 12 }) {
-      Stack() {
-        KettuIcon({ icon: 'apps', iconSize: 20, tint: this.palette.iconInk });
-      }
-      .width(24);
-      Text(this.strings.youAppIcon)
-        .fontSize(scaledFont(16, this.store.textSizeIndex))
-        .fontColor(this.palette.ink)
-        .layoutWeight(1);
-      Image($r('app.media.startIcon'))
-        .width(22)
-        .height(22)
-        .borderRadius(6);
-      Text('Kettu')
-        .fontSize(scaledFont(14, this.store.textSizeIndex))
-        .fontColor(this.palette.ink2);
-      KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
-    .onClick(() => {
-      this.comingSoon();
-    });
+    this.AppIconRow();
     this.RowDivider();
     this.ItemRow('language', this.strings.settingsLanguage, this.languageLabel(this.store.languagePreference), () => {
       this.subPage = 'language';
@@ -1152,57 +1143,399 @@ export struct SettingsPage {
     .border({ width: 0.5, color: this.palette.line });
   }
 
+  // ============================================================================
+  // Appearance sub page (Kettu for iOS AppearanceView): color mode as three small phones, text
+  // size with a live sample, then reduce motion, the app icon and the language.
+  // ============================================================================
+
   @Builder
   private AppearanceContent() {
     Column() {
       this.GroupHeader(this.strings.youColorMode);
       Column() {
-          this.ChoiceRow(this.strings.themeSystem, this.store.themePreference === 'system', () => {
-            this.store.themePreference = 'system';
-          });
-          this.RowDivider(14);
-          this.ChoiceRow(this.strings.themeLight, this.store.themePreference === 'light', () => {
-            this.store.themePreference = 'light';
-          });
-          this.RowDivider(14);
-          this.ChoiceRow(this.strings.themeDark, this.store.themePreference === 'dark', () => {
-            this.store.themePreference = 'dark';
-          });
+        Row({ space: 10 }) {
+          this.ModeThumb('system');
+          this.ModeThumb('light');
+          this.ModeThumb('dark');
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 14, bottom: 12 });
       }
       .groupCard();
     }
     .width('100%');
 
     Column() {
-      this.GroupHeader(this.strings.settingsTextSize);
+      this.TextSizeHeader();
+      Column({ space: 12 }) {
+        this.TextSizeSample();
+        this.TextSizeSlider();
+      }
+      .padding(12)
+      .groupCard();
+      this.TextSizeFooter();
+    }
+    .width('100%');
+
+    Column() {
       Column() {
-          Column({ space: 6 }) {
-            Row() {
-              Text('A')
-                .fontSize(13)
-                .fontColor(this.palette.ink3);
-              Blank();
-              Text(`${Math.round(TEXT_SCALE_STEPS[this.store.textSizeIndex] * 100)}%`)
-                .fontSize(scaledFont(13, this.store.textSizeIndex))
-                .fontColor(this.palette.ink2);
-              Blank();
-              Text('A')
-                .fontSize(20)
-                .fontColor(this.palette.ink3);
-            }
-            .width('100%');
-            Slider({ value: this.store.textSizeIndex, min: 0, max: TEXT_SCALE_STEPS.length - 1, step: 1 })
-              .selectedColor(this.palette.control)
-              .showSteps(true)
-              .onChange((val: number) => {
-                this.store.textSizeIndex = Math.round(val);
-              });
-          }
-          .padding(14);
+        this.ReduceMotionRow();
+        this.RowDivider();
+        this.AppIconRow();
+        this.RowDivider();
+        this.LanguageRow();
       }
       .groupCard();
     }
     .width('100%');
+  }
+
+  // The section title with what the size follows on the trailing side, or the way back to it.
+  @Builder
+  private TextSizeHeader() {
+    Row() {
+      Text(this.strings.settingsTextSize)
+        .fontSize(scaledFont(KettuType.section.size + 0.5, this.store.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .layoutWeight(1);
+      if (this.store.textSizeFollowsSystem) {
+        Text(this.strings.textSizeAsInSystem.replace('%s', textSizeStepName(this.strings.language, systemScaleStepIndex(this.systemFontScale))))
+          .fontSize(scaledFont(KettuType.section.size + 0.5, this.store.textSizeIndex))
+          .fontColor(this.palette.ink3);
+      } else {
+        Text(this.strings.textSizeUseSystem)
+          .fontSize(scaledFont(KettuType.section.size + 0.5, this.store.textSizeIndex))
+          .fontColor(this.palette.control)
+          .onClick(() => {
+            this.store.followSystemTextSize();
+            this.sliderPos = systemScaleStepIndex(this.systemFontScale);
+          });
+      }
+    }
+    .width('100%')
+    .padding({ left: 6, right: 6, bottom: 7 });
+  }
+
+  @Builder
+  private TextSizeFooter() {
+    Text(this.strings.textSizeFooter)
+      .fontSize(scaledFont(12, this.store.textSizeIndex))
+      .lineHeight(scaledFont(17, this.store.textSizeIndex))
+      .fontColor(this.palette.faint)
+      .padding({ left: 12, right: 12, top: 8 })
+      .width('100%');
+  }
+
+  // A sent message and a reply at the size Kettu shows them now, as TextSizeSample on iOS.
+  @Builder
+  private TextSizeSample() {
+    Column({ space: 9 }) {
+      Row() {
+        Blank();
+        Column() {
+          MarkdownText({
+            blocks: parseMarkdown(this.strings.textSizeSampleUser),
+            user: true,
+            palette: this.palette,
+            language: this.strings.language,
+            textSizeIndex: this.store.textSizeIndex,
+          });
+        }
+        .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+        .borderRadius(18)
+        .backgroundColor(this.palette.card)
+        .border({ width: 0.5, color: this.palette.line });
+      }
+      .width('100%');
+      MarkdownText({
+        blocks: parseMarkdown(this.strings.textSizeSampleReply),
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+      });
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(12)
+    .borderRadius(12)
+    .backgroundColor(this.palette.subtle);
+  }
+
+  @Builder
+  private TextSizeSlider() {
+    Row({ space: 12 }) {
+      Text('A')
+        .fontSize(13)
+        .fontColor(this.palette.ink3);
+      Slider({ value: this.sliderPos, min: 0, max: TEXT_SCALE_STEPS.length - 1, step: 1 })
+        .layoutWeight(1)
+        .selectedColor(this.palette.control)
+        .onChange((val: number, mode: SliderChangeMode) => {
+          this.sliderPos = Math.round(val);
+          if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.store.pinTextSize(Math.round(val));
+          }
+        });
+      Text('A')
+        .fontSize(20)
+        .fontColor(this.palette.ink3);
+    }
+    .width('100%')
+    .padding({ left: 4, right: 4 });
+  }
+
+  // HarmonyOS has no system reduce-motion switch an app can read, so this one is the app's own.
+  @Builder
+  private ReduceMotionRow() {
+    Row({ space: 12 }) {
+      Stack() {
+        KettuIcon({ icon: 'activity', iconSize: 20, tint: this.palette.iconInk });
+      }
+      .width(24);
+      Text(this.strings.reduceMotion)
+        .fontSize(scaledFont(16, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1);
+      Toggle({ type: ToggleType.Switch, isOn: this.store.reduceMotion })
+        .selectedColor(this.palette.switchOn)
+        .onChange((on: boolean) => {
+          this.store.setReduceMotion(on);
+        });
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 });
+  }
+
+  // The current icon and name. Changing it is an AppGallery feature dev builds cannot use, so the
+  // row says so instead of opening a picker (there is no bundled alternate icon to switch to).
+  @Builder
+  private AppIconRow() {
+    Row({ space: 12 }) {
+      Stack() {
+        KettuIcon({ icon: 'apps', iconSize: 20, tint: this.palette.iconInk });
+      }
+      .width(24);
+      Text(this.strings.youAppIcon)
+        .fontSize(scaledFont(16, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+      Image($r('app.media.startIcon'))
+        .width(22)
+        .height(22)
+        .borderRadius(6);
+      Text('Kettu')
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2);
+      KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+    .stateStyles({
+      pressed: {
+        .backgroundColor(this.palette.hover)
+      },
+      normal: {
+        .backgroundColor(Color.Transparent)
+      },
+    })
+    .onClick(() => {
+      this.toast(this.strings.appIconUnsupported);
+    });
+  }
+
+  @Builder
+  private LanguageRow() {
+    Row({ space: 12 }) {
+      Stack() {
+        KettuIcon({ icon: 'language', iconSize: 20, tint: this.palette.iconInk });
+      }
+      .width(24);
+      Text(this.strings.settingsLanguage)
+        .fontSize(scaledFont(16, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+      Text(this.languageLabel(this.store.languagePreference))
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontColor(this.palette.ink2)
+        .maxLines(1);
+      KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+    .stateStyles({
+      pressed: {
+        .backgroundColor(this.palette.hover)
+      },
+      normal: {
+        .backgroundColor(Color.Transparent)
+      },
+    })
+    .onClick(() => {
+      this.subPage = 'language';
+    });
+  }
+
+  // ============================================================================
+  // Color mode previews (iOS AppearanceView.mode + PhonePreview): a small sketch of Home in each
+  // mode, System split diagonally into light and dark, the chosen one ringed and checked.
+  // ============================================================================
+
+  @Builder
+  private ModeThumb(kind: ThemePreference) {
+    Column({ space: 9 }) {
+      Column() {
+        Column() {
+          Column() {
+            this.PhonePreviewContent(kind);
+          }
+          .width('100%')
+          .aspectRatio(0.82)
+          .borderRadius(13)
+          .clip(true)
+          .border({ width: 0.5, color: this.palette.lineStrong })
+          .onAreaChange((_oldArea, newArea) => {
+            if (typeof newArea.width === 'number' && kind === 'system') {
+              this.previewWidth = newArea.width as number;
+            }
+          });
+        }
+        .padding(1.5)
+        .borderRadius(15)
+        .border({ width: 2, color: this.store.themePreference === kind ? this.palette.control : Color.Transparent });
+      }
+      .width('100%')
+      .padding(5)
+      .borderRadius(22)
+      .backgroundColor(this.store.themePreference === kind ? this.palette.controlTint : Color.Transparent);
+
+      Row({ space: 4 }) {
+        if (this.store.themePreference === kind) {
+          KettuIcon({ icon: 'check', iconSize: 15, tint: this.palette.control });
+        }
+        Text(this.themeLabel(kind))
+          .fontSize(scaledFont(14, this.store.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.store.themePreference === kind ? this.palette.ink : this.palette.ink2);
+      }
+      .height(20);
+    }
+    .layoutWeight(1)
+    .onClick(() => {
+      this.store.setThemePreference(kind);
+    });
+  }
+
+  @Builder
+  private PhonePreviewContent(kind: ThemePreference) {
+    if (kind === 'system') {
+      Stack() {
+        this.PhoneSketch(false);
+        // System: the lower-right triangle of the diagonal from the top right corner is dark.
+        Column() {
+          this.PhoneSketch(true);
+        }
+        .width('100%')
+        .height('100%')
+        .clipShape(new PathShape({ commands: this.diagonalPath() }));
+      }
+      .width('100%')
+      .height('100%');
+    } else {
+      this.PhoneSketch(kind === 'dark');
+    }
+  }
+
+  // The triangle commands. PathShape coordinates land in px, so the measured vp box scales by
+  // the display density (height follows the fixed aspect ratio of width/0.82).
+  private diagonalPath(): string {
+    let density = 1;
+    try {
+      density = Math.max(1, display.getDefaultDisplaySync().densityPixels);
+    } catch {
+      density = 1;
+    }
+    const w = Math.max(1, this.previewWidth) * density;
+    const h = w / 0.82;
+    return `M ${w} 0 L ${w} ${h} L 0 ${h} Z`;
+  }
+
+  // One small Home in light or dark: top bar, greeting, three rows and the floating dock.
+  @Builder
+  private PhoneSketch(dark: boolean) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        Row({ space: 4 }) {
+          Column()
+            .width(11)
+            .height(11)
+            .borderRadius(6)
+            .backgroundColor(dark ? '#E0FFFFFF' : '#C7000000');
+          Row()
+            .width(34)
+            .height(11)
+            .borderRadius(6)
+            .backgroundColor(dark ? '#2A2A2D' : '#EEEEF0');
+        }
+        Row()
+          .width('62%')
+          .height(6)
+          .borderRadius(3)
+          .backgroundColor(dark ? '#DBFFFFFF' : '#C7000000')
+          .margin({ top: 10 });
+        ForEach([0, 1, 2], (index: number) => {
+          Row({ space: 5 }) {
+            Column()
+              .width(10)
+              .height(10)
+              .borderRadius(5)
+              .backgroundColor(index === 0 ? '#F2581B' : (dark ? '#2A2A2D' : '#EEEEF0'));
+            Column({ space: 4 }) {
+              Row()
+                .width('100%')
+                .height(4)
+                .borderRadius(2)
+                .backgroundColor(dark ? '#2BFFFFFF' : '#21000000');
+              Row()
+                .width('100%')
+                .height(3)
+                .borderRadius(2)
+                .backgroundColor(dark ? '#2A2A2D' : '#EEEEF0');
+            }
+            .width(index === 2 ? '52%' : '86%')
+            .alignItems(HorizontalAlign.Start);
+          }
+          .width('100%')
+          .margin({ top: 8 });
+        }, (index: number) => `${index}${dark ? 'd' : 'l'}`);
+      }
+      .width('100%')
+      .height('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 10, right: 10, top: 11, bottom: 30 })
+      .backgroundColor(dark ? '#141416' : '#FFFFFF');
+
+      Row({ space: 9 }) {
+        Row()
+          .layoutWeight(1)
+          .height(15)
+          .borderRadius(8)
+          .backgroundColor(dark ? '#E6343438' : '#CCFFFFFF')
+          .border({ width: 0.5, color: dark ? '#24FFFFFF' : '#1A000000' });
+        Column()
+          .width(15)
+          .height(15)
+          .borderRadius(8)
+          .backgroundColor(dark ? '#E6343438' : '#CCFFFFFF')
+          .border({ width: 0.5, color: dark ? '#24FFFFFF' : '#1A000000' });
+      }
+      .width('100%')
+      .padding({ left: 10, right: 10, bottom: 9 });
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true);
   }
 
   @Builder
@@ -1210,18 +1543,19 @@ export struct SettingsPage {
     Column() {
       Column() {
           this.ChoiceRow(this.strings.languageSystem, this.store.languagePreference === 'system', () => {
-            this.store.languagePreference = 'system';
+            this.store.setLanguagePreference('system');
           });
           this.RowDivider(14);
           this.ChoiceRow('简体中文', this.store.languagePreference === 'zh-CN', () => {
-            this.store.languagePreference = 'zh-CN';
+            this.store.setLanguagePreference('zh-CN');
           });
           this.RowDivider(14);
           this.ChoiceRow('English', this.store.languagePreference === 'en', () => {
-            this.store.languagePreference = 'en';
+            this.store.setLanguagePreference('en');
           });
       }
       .groupCard();
+      this.GroupFooter(this.strings.languageFooter);
     }
     .width('100%');
   }

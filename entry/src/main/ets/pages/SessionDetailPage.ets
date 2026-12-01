@@ -63,7 +63,7 @@ export struct SessionDetailPage {
       // The room above the card cuts it short: the keyboard goes away while the menu is open.
       this.getUIContext().getFocusController().clearFocus();
     }
-    animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
+    animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
       this.card = this.card === kind ? 'none' : kind;
     });
   }
@@ -82,7 +82,7 @@ export struct SessionDetailPage {
   }
 
   private closeCard(): void {
-    animateTo({ duration: 150, curve: Curve.EaseOut }, () => {
+    animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
       this.card = 'none';
     });
   }
