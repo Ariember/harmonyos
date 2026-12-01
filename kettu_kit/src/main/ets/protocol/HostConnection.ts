@@ -6,11 +6,11 @@ import type { ChannelCompression, ChannelMessage } from './Channel';
 import { linkPairingCode } from './Pairing';
 import type { PairingPayload } from './Pairing';
 import {
-  buildHarmonyHello, BYTES_FEATURE, MAX_UPLOAD_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RESUME_VERSION,
+  buildHarmonyHello, BYTES_FEATURE, MAX_UPLOAD_BYTES, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, RESUME_VERSION, STANDBY_FEATURE,
 } from './ProtocolTypes';
 import type { AckMessage, DeviceDescriptor, DirectAddress, HostRelay, PaceMessage, ResumeRequest } from './ProtocolTypes';
 import { parseHostRelay, RELAY_URL, trustedRelay } from './Relay';
-import { pinnedTarget } from './RelayPin';
+import { ownRelayEndpoint } from './RelayRegions';
 import type { FrameTransport, TransportDialer } from '../transport/Transport';
 
 export interface PairedHost {
@@ -35,9 +35,18 @@ export interface LiveHostOptions {
   account?: string;
   /** A relay token for the account's relays; `refused` forces a fresh one after a 4403. */
   getRelayToken?: (refused?: string) => Promise<string | null>;
+  /** Legacy account credentials are accepted only by the fixed main relay. */
+  getMainRelayToken?: (refused?: string) => Promise<string | null>;
+  /** Reads the current account for each hello, including after sign-out. */
+  getAccount?: () => string | undefined;
   /** The relay endpoints to dial for a host in the order to try them, replacing the
-   * welcome's url order; absent keeps the previous behavior. Pinned relays take none. */
+   * welcome's url order; absent keeps the previous behavior. */
   resolveRelayEndpoints?: (relay: HostRelay) => string[];
+  /** Whether a manual relay preference is active, and which endpoint matches it. */
+  hasRelayPreference?: () => boolean;
+  matchesRelayPreference?: (origin: string, relay: HostRelay) => boolean;
+  /** Official pins from a verified region list, never from host metadata or pairing codes. */
+  getRelayPin?: (origin: string) => string | null;
   /** A relay region reports it drains: the session should move off it. */
   onRelayDrain?: (origin: string) => void;
   /** Extra channel features this client implements, appended to the hello's feature list
@@ -49,12 +58,15 @@ export interface LiveHostCallbacks {
   onReceive: (rawJson: string) => void;
   onDisconnect: (error: Error) => void;
   onVerificationCode: (code: string) => void;
+  onRoundTrip?: (ms: number) => void;
 }
 
 interface ConnectionOptions {
   resume?: ResumeRequest;
   nextUploadStream?: number;
   cellularOnly: boolean;
+  standby?: 'keep' | 'join';
+  holdMessages?: boolean;
 }
 
 interface HostUpload {
@@ -64,8 +76,10 @@ interface HostUpload {
 
 export class HostUploadError extends Error {}
 
-interface DialRoute {
+export interface HostRoute {
+  key: string;
   kind: 'direct' | 'relay';
+  address?: DirectAddress;
   delay: number;
   /** The relay origin the route dials, for `lastRelay` of the host it reaches. */
   origin?: string;
@@ -73,11 +87,19 @@ interface DialRoute {
 }
 
 interface AuthenticatedRoute {
+  key: string;
+  rtt: number;
   kind: 'direct' | 'relay';
+  address?: DirectAddress;
   /** The relay origin of a relay route, undefined for a direct one. */
   origin?: string;
   reader: FrameReader;
   handshake: NoiseHandshake;
+}
+
+interface JoinedRoute {
+  route: HostRoute;
+  transport: FrameTransport;
 }
 
 export class HostClosedError extends Error {
@@ -164,6 +186,20 @@ function objectValue(value: unknown): Record<string, unknown> | null {
     ? value as Record<string, unknown> : null;
 }
 
+export function parseHostAddresses(value: unknown): DirectAddress[] {
+  const addresses: DirectAddress[] = [];
+  if (!Array.isArray(value)) return addresses;
+  for (const raw of value.slice(0, 64)) {
+    const address = objectValue(raw);
+    if (address !== null && typeof address.host === 'string' &&
+      /^[A-Za-z0-9.:_-]{1,253}$/.test(address.host) && typeof address.port === 'number' &&
+      Number.isInteger(address.port) && address.port > 0 && address.port <= 65535) {
+      addresses.push({ host: address.host, port: address.port });
+    }
+  }
+  return addresses;
+}
+
 export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost {
   const message = objectValue(raw);
   const host = objectValue(message?.host);
@@ -175,17 +211,7 @@ export function parseHostWelcome(raw: unknown, endpoint: PairedHost): PairedHost
     typeof host.version !== 'string' || host.version.length === 0 || host.version.length > 64) {
     throw new Error('Invalid host welcome');
   }
-  const addresses: DirectAddress[] = [];
-  if (Array.isArray(message.addresses)) {
-    for (const rawAddress of message.addresses) {
-      const address = objectValue(rawAddress);
-      if (address !== null && typeof address.host === 'string' &&
-        /^[A-Za-z0-9.:_-]{1,253}$/.test(address.host) && typeof address.port === 'number' &&
-        Number.isInteger(address.port) && address.port > 0 && address.port <= 65535 && addresses.length < 16) {
-        addresses.push({ host: address.host, port: address.port });
-      }
-    }
-  }
+  const addresses = parseHostAddresses(message.addresses);
   const relay = parseHostRelay(message.relay) ?? endpoint.relay;
   const out: PairedHost = {
     id: endpoint.id, hostKey: endpoint.hostKey,
@@ -234,6 +260,19 @@ export class HostConnection {
   private nextStream: number = 1;
   private uploads: Map<number, HostUpload> = new Map();
   private uploading: number = 0;
+  private prepared: AuthenticatedRoute | null = null;
+  private endpoint: PairedHost | null = null;
+  private held: boolean = false;
+  private heldMessage: ChannelMessage | null = null;
+  private resumeRead: (() => void) | null = null;
+  private holdAfterWelcome: boolean = false;
+  private aside: boolean = false;
+  private standing: boolean = false;
+  private promoting: boolean = false;
+  private standbySupported: boolean = false;
+  pathKey: string = '';
+  address: DirectAddress | undefined;
+  roundTrip: number = 0;
   resumedRequest: number | undefined;
   deviceId: string = '';
   private readonly dialer: TransportDialer;
@@ -265,6 +304,7 @@ export class HostConnection {
   connect(host: PairedHost, key: X25519KeyPair, options?: ConnectionOptions): Promise<PairedHost> {
     this.resume = options?.resume;
     this.nextStream = options?.nextUploadStream ?? 1;
+    this.holdAfterWelcome = options?.holdMessages ?? false;
     return this.open(host, key, undefined, options?.cellularOnly ?? false);
   }
 
@@ -279,6 +319,53 @@ export class HostConnection {
 
   get resumeCursor(): ResumeRequest | undefined {
     return this.resumeToken === undefined ? undefined : { token: this.resumeToken, received: this.received };
+  }
+
+  get supportsStandby(): boolean { return this.standbySupported; }
+  get isStandby(): boolean { return this.standing && this.ended === null; }
+  get failure(): Error | null { return this.ended; }
+
+  /** Freeze the delivery cursor before a resume hello can move the host's outbox. */
+  hold(): void {
+    this.held = true;
+    clearTimeout(this.heartbeat);
+    clearTimeout(this.ackTimer);
+    this.ackTimer = undefined;
+  }
+
+  release(): void {
+    this.held = false;
+    const message = this.heldMessage;
+    this.heldMessage = null;
+    if (message !== null && this.endpoint !== null && this.ended === null) this.receive(message, this.endpoint);
+    this.resumeRead?.();
+    this.resumeRead = null;
+    this.pingAt = 0;
+    this.scheduleHeartbeat();
+  }
+
+  keepAsStandby(): void {
+    this.aside = true;
+    this.standing = false;
+    this.uploads.clear();
+    this.release();
+  }
+
+  async promote(resume: ResumeRequest, nextUploadStream: number): Promise<PairedHost> {
+    if (this.ended !== null) throw this.ended;
+    this.resume = resume;
+    this.nextStream = nextUploadStream;
+    this.resumedRequest = undefined;
+    this.welcome = null;
+    this.online = false;
+    this.aside = false;
+    this.standing = false;
+    this.promoting = true;
+    this.holdAfterWelcome = true;
+    const ready = this.waitForWelcome();
+    this.release();
+    void this.control({ type: 'standby.promote', received: resume.received });
+    return ready;
   }
 
   setWaiting(waiting: boolean): void {
@@ -376,6 +463,7 @@ export class HostConnection {
   disconnect(error: Error = new Error('Disconnected')): void {
     if (this.ended !== null) return;
     this.ended = error;
+    this.release();
     this.online = false;
     this.uploads.clear();
     clearTimeout(this.heartbeat);
@@ -393,49 +481,46 @@ export class HostConnection {
     this.callbacks.onDisconnect(error);
   }
 
-  private async open(endpoint: PairedHost, key: X25519KeyPair, secret?: Uint8Array,
-    cellularOnly: boolean = false): Promise<PairedHost> {
-    if (this.started) throw new Error('Connection has already been started');
-    this.started = true;
-    this.pairing = secret !== undefined;
-    try {
-      const publicKey = decodeBase64Url(endpoint.hostKey);
-      if (publicKey === null || publicKey.length !== 32) throw new Error('Invalid host public key');
-      const routes: DialRoute[] = [];
+  routes(endpoint: PairedHost, cellularOnly: boolean): HostRoute[] {
+      const routes: HostRoute[] = [];
       for (const address of endpoint.addresses) {
         if (cellularOnly && localAddress(address.host)) continue;
         routes.push({
+          key: `direct ${address.host}:${address.port}`, address,
           kind: 'direct', delay: 0, dial: (): Promise<FrameTransport> => this.dialer.dialDirect(address.host, address.port),
         });
       }
       const relay = endpoint.relay;
       if (relay !== undefined) {
+        const official = (url: string): boolean => trustedRelay(url, RELAY_URL) ||
+          (this.options.getRelayPin?.(url) ?? null) !== null;
+        const own = ownRelayEndpoint(relay, RELAY_URL);
         let urls: string[] = [];
-        if (relay.pin === undefined && this.options.resolveRelayEndpoints !== undefined) {
-          // The resolver's list is trusted by the trust-domain rule; a host's own relay is
-          // outside that domain by design and stays dialable, as before the resolver existed.
+        if (relay.pin !== undefined) {
+          urls = relay.urls.slice(0, 1);
+        } else if (this.options.resolveRelayEndpoints !== undefined) {
           urls = this.options.resolveRelayEndpoints(relay).filter((url: string) =>
-            trustedRelay(url, RELAY_URL) || pinnedTarget(url) !== null || url === relay.own?.url);
-        } else if (relay.pin === undefined) {
+            official(url) || url === own?.url);
+        } else {
           urls = relay.urls.slice();
-          if (relay.own !== undefined && relay.own.pin === undefined && !urls.includes(relay.own.url)) {
-            urls.unshift(relay.own.url);
-          }
         }
+        if (own !== null && !urls.includes(own.url)) urls.push(own.url);
         for (let index = 0; index < urls.length; index++) {
           const url = urls[index];
+          const pin = url === own?.url ? own.pin : url === relay.urls[0] ? relay.pin : undefined;
           routes.push({
+            key: `relay ${url}`,
             kind: 'relay', delay: index * 2000, origin: url,
             dial: async (): Promise<FrameTransport> => {
-              const getToken = this.options.getRelayToken;
-              // Pinned bare-IP nodes take the relay token only, like the trusted domains; the
-              // pin, not a CA, is what proves the node, and the token is scoped to relays.
-              const takes = (trustedRelay(url, RELAY_URL) || pinnedTarget(url) !== null) && getToken !== undefined;
+              const getToken = url === RELAY_URL
+                ? this.options.getMainRelayToken ?? this.options.getRelayToken : this.options.getRelayToken;
+              // A host-provided endpoint or pin never grants access to account credentials.
+              const takes = url !== own?.url && pin === undefined && official(url) && getToken !== undefined;
               let token = takes ? await (getToken as (refused?: string) => Promise<string | null>)() : null;
               if (this.ended !== null) throw this.ended;
               try {
                 return await this.dialer.dialRelay(url, relay.id, token,
-                  (origin: string): void => this.options.onRelayDrain?.(origin));
+                  (origin: string): void => this.options.onRelayDrain?.(origin), pin);
               } catch (error) {
                 // A relay that refused the token as forbidden gets one retry with a fresh one.
                 if (!(error instanceof HostClosedError) || error.reason !== 'forbidden' ||
@@ -446,17 +531,107 @@ export class HostConnection {
                 if (fresh === null || fresh === token) throw error;
                 if (this.ended !== null) throw this.ended;
                 return this.dialer.dialRelay(url, relay.id, fresh,
-                  (origin: string): void => this.options.onRelayDrain?.(origin));
+                  (origin: string): void => this.options.onRelayDrain?.(origin), pin);
               }
             },
           });
         }
       }
-      const noRoute = new Error(relay?.pin !== undefined
-        ? 'Certificate-pinned relay requires a supported transport' : 'No reachable host routes');
+      return routes;
+  }
+
+  /** Authenticate a candidate without a hello, leaving the current session at its host. */
+  async prepare(endpoint: PairedHost, key: X25519KeyPair, routes: HostRoute[]): Promise<void> {
+    if (this.started) throw new Error('Connection has already been started');
+    this.started = true;
+    const publicKey = decodeBase64Url(endpoint.hostKey);
+    if (publicKey === null || publicKey.length !== 32) throw new Error('Invalid host public key');
+    const joined = routes.length > 1 ? await this.dialRelays(routes) : undefined;
+    const selected = await this.authenticateRoute(joined?.route ?? routes[0], key, publicKey, undefined, joined?.transport);
+    this.prepared = selected;
+    this.reader = selected.reader;
+    this.endpoint = endpoint;
+    this.pathKey = selected.key;
+    this.address = selected.address;
+    this.roundTrip = selected.rtt;
+  }
+
+  /** Relay.dial on iOS keeps the first joined relay, then performs one Noise handshake. */
+  private dialRelays(routes: HostRoute[]): Promise<JoinedRoute> {
+    return new Promise<JoinedRoute>((resolve, reject): void => {
+      let next = 0;
+      let remaining = routes.length;
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      this.rejectRoutes = (error: Error): void => {
+        done = true;
+        clearTimeout(timer);
+        reject(error);
+      };
+      const startNext = (): void => {
+        if (done || next >= routes.length) return;
+        clearTimeout(timer);
+        const route = routes[next++];
+        if (next < routes.length) {
+          timer = setTimeout(startNext, 2000);
+          this.routeTimers.push(timer);
+        }
+        void route.dial().then((transport: FrameTransport): void => {
+          if (done || this.ended !== null) { transport.close(); return; }
+          done = true;
+          clearTimeout(timer);
+          this.rejectRoutes = null;
+          resolve({ route, transport });
+        }).catch((error: Error): void => {
+          if (done) return;
+          if (--remaining === 0) {
+            done = true;
+            clearTimeout(timer);
+            this.rejectRoutes = null;
+            reject(error);
+          } else startNext();
+        });
+      };
+      startNext();
+    });
+  }
+
+  async connectPrepared(options: ConnectionOptions): Promise<PairedHost> {
+    if (this.prepared === null || this.endpoint === null) throw new Error('Path is not prepared');
+    this.resume = options.resume;
+    this.nextStream = options.nextUploadStream ?? 1;
+    this.holdAfterWelcome = options.holdMessages ?? false;
+    this.aside = options.standby === 'join';
+    return this.greet(this.endpoint, this.prepared, options.standby);
+  }
+
+  private async open(endpoint: PairedHost, key: X25519KeyPair, secret?: Uint8Array,
+    cellularOnly: boolean = false): Promise<PairedHost> {
+    if (this.started) throw new Error('Connection has already been started');
+    this.started = true;
+    this.pairing = secret !== undefined;
+    try {
+      const publicKey = decodeBase64Url(endpoint.hostKey);
+      if (publicKey === null || publicKey.length !== 32) throw new Error('Invalid host public key');
+      const routes = this.routes(endpoint, cellularOnly);
+      const noRoute = new Error('No reachable host routes');
       if (routes.length === 0) throw noRoute;
       const selected = await this.selectRoute(routes, key, publicKey, noRoute, secret);
+      return await this.greet(endpoint, selected);
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error('Host connection failed');
+      this.disconnect(failure);
+      throw failure;
+    }
+  }
+
+  private async greet(endpoint: PairedHost, selected: AuthenticatedRoute,
+    standby?: 'keep' | 'join'): Promise<PairedHost> {
+    try {
       if (this.ended !== null) throw this.ended;
+      this.pathKey = selected.key;
+      this.address = selected.address;
+      this.roundTrip = selected.rtt;
       const reader = selected.reader;
       const handshake = selected.handshake;
       const reached: PairedHost = {
@@ -466,6 +641,7 @@ export class HostConnection {
       if (selected.kind === 'relay' && selected.origin !== undefined) {
         reached.lastRelay = selected.origin;
       }
+      this.endpoint = reached;
       const channel = new EncryptedChannel(await handshake.split(), {
         write: (frame: Uint8Array): Promise<void> => {
           if (this.ended !== null) return Promise.reject(this.ended);
@@ -475,24 +651,25 @@ export class HostConnection {
         end: (error: Error): void => this.disconnect(error),
       }, { compression: this.compression });
       this.channel = channel;
+      const account = this.options.getAccount === undefined ? this.options.account : this.options.getAccount();
       const hello = buildHarmonyHello(this.options.appVersion, this.options.osVersion,
-        this.pairing ? this.options.device : undefined, this.options.account);
+        this.pairing ? this.options.device : undefined, account);
       hello.resume = this.resume;
+      hello.standby = standby;
       if (this.options.features !== undefined) {
         hello.features = (hello.features ?? []).concat(this.options.features);
       }
-      await channel.send({ kind: 'json', value: hello });
-      if (this.pairing) {
-        const code = await linkPairingCode(handshake.handshakeHash);
-        this.codeShown = true;
-        this.callbacks.onVerificationCode(code);
-      }
+      const code = this.pairing ? await linkPairingCode(handshake.handshakeHash) : null;
       if (this.ended !== null) throw this.ended;
-      return await new Promise<PairedHost>((resolve, reject): void => {
-        this.resolveWelcome = resolve;
-        this.rejectWelcome = reject;
-        void this.serve(reader, channel);
-      });
+      const ready = this.waitForWelcome();
+      void this.serve(reader, channel);
+      void channel.send({ kind: 'json', value: hello }).then((): void => {
+        if (code !== null && this.ended === null) {
+          this.codeShown = true;
+          this.callbacks.onVerificationCode(code);
+        }
+      }).catch((error: Error): void => this.disconnect(error));
+      return await ready;
     } catch (error) {
       const failure = error instanceof Error ? error : new Error('Host connection failed');
       this.disconnect(failure);
@@ -500,7 +677,16 @@ export class HostConnection {
     }
   }
 
-  private async selectRoute(routes: DialRoute[], key: X25519KeyPair, publicKey: Uint8Array,
+  private waitForWelcome(): Promise<PairedHost> {
+    return new Promise<PairedHost>((resolve, reject): void => {
+      const timer = setTimeout((): void => this.disconnect(new Error('Host response timed out')),
+        this.pairing ? 300000 : 10000);
+      this.resolveWelcome = (host: PairedHost): void => { clearTimeout(timer); resolve(host); };
+      this.rejectWelcome = (error: Error): void => { clearTimeout(timer); reject(error); };
+    });
+  }
+
+  private async selectRoute(routes: HostRoute[], key: X25519KeyPair, publicKey: Uint8Array,
     noRoute: Error, secret?: Uint8Array): Promise<AuthenticatedRoute> {
     if (secret !== undefined) {
       let failure = noRoute;
@@ -549,9 +735,9 @@ export class HostConnection {
     });
   }
 
-  private async authenticateRoute(route: DialRoute, key: X25519KeyPair, publicKey: Uint8Array,
-    secret?: Uint8Array): Promise<AuthenticatedRoute> {
-    const transport = await route.dial();
+  private async authenticateRoute(route: HostRoute, key: X25519KeyPair, publicKey: Uint8Array,
+    secret?: Uint8Array, joined?: FrameTransport): Promise<AuthenticatedRoute> {
+    const transport = joined ?? await route.dial();
     if (this.ended !== null || this.reader !== null) {
       transport.close();
       throw this.ended ?? new Error('Another route connected');
@@ -563,9 +749,11 @@ export class HostConnection {
         pattern: secret === undefined ? 'IK' : 'IKpsk1', role: 'initiator',
         staticKey: key, remoteStaticKey: publicKey, psk: secret,
       });
+      const started = Date.now();
       await transport.send(await handshake.writeMessage());
       await handshake.readMessage(await reader.receive(10000));
-      return { kind: route.kind, origin: route.origin, reader, handshake };
+      return { key: route.key, rtt: Date.now() - started, kind: route.kind, address: route.address,
+        origin: route.origin, reader, handshake };
     } catch (error) {
       this.candidates.delete(reader);
       const failure = error instanceof Error ? error : new Error('Host handshake failed');
@@ -580,8 +768,9 @@ export class HostConnection {
         // Pairing waits for the owner to compare the code at the computer, which takes as long
         // as it takes; the code itself expires after five minutes there, so the host closes first.
         const frame = await reader.receive(this.online ? undefined : this.pairing ? 300000 : 10000);
+        if (this.held) await new Promise<void>((resolve): void => { this.resumeRead = resolve; });
+        if (this.ended !== null) break;
         this.lastRead = Date.now();
-        this.pingAt = 0;
         this.scheduleHeartbeat();
         await channel.receive(frame);
       }
@@ -591,6 +780,7 @@ export class HostConnection {
   }
 
   private receive(message: ChannelMessage, endpoint: PairedHost): void {
+    if (this.held) { this.heldMessage = message; return; }
     if (message.kind !== 'json') throw new Error('Unexpected binary host message');
     const value = objectValue(message.value);
     if (value === null || typeof value.type !== 'string') throw new Error('Invalid host message');
@@ -603,11 +793,35 @@ export class HostConnection {
       void this.control({ type: 'pong' });
       return;
     }
-    if (value.type === 'pong') return;
+    if (value.type === 'pong') {
+      if (this.pingAt !== 0) this.callbacks.onRoundTrip?.(Date.now() - this.pingAt);
+      this.pingAt = 0;
+      this.scheduleHeartbeat();
+      return;
+    }
+    this.pingAt = 0;
+    this.scheduleHeartbeat();
+    if (this.aside) {
+      if (value.type === 'standby') {
+        this.standing = true;
+        this.protocol = Math.max(this.protocol, 3);
+        this.online = true;
+        this.scheduleHeartbeat();
+        this.resolveWelcome?.(endpoint);
+        this.resolveWelcome = null;
+        this.rejectWelcome = null;
+      }
+      return;
+    }
+    if (this.promoting && value.type !== 'welcome') return;
     if (this.welcome === null) {
+      this.promoting = false;
       this.welcome = parseHostWelcome(value, endpoint);
       this.protocol = value.protocol as number;
       this.bytesSupported = Array.isArray(value.features) && value.features.includes(BYTES_FEATURE);
+      this.standbySupported = this.protocol >= 3 && Array.isArray(value.features) && value.features.includes(STANDBY_FEATURE);
+      this.resumeToken = undefined;
+      this.received = 0;
       const deviceId = objectValue(value.device)?.id;
       this.deviceId = typeof deviceId === 'string' ? deviceId : '';
       if (this.protocol >= RESUME_VERSION) {
@@ -654,6 +868,7 @@ export class HostConnection {
   private finishWelcome(): void {
     if (this.ended !== null || this.welcome === null || (this.pairing && !this.compared) || this.online) return;
     this.online = true;
+    if (this.holdAfterWelcome) this.hold();
     this.scheduleHeartbeat();
     this.resolveWelcome?.(this.welcome);
     this.resolveWelcome = null;
@@ -663,7 +878,7 @@ export class HostConnection {
   private scheduleHeartbeat(): void {
     if (this.pingAt !== 0 || this.pingSending) return;
     clearTimeout(this.heartbeat);
-    if (!this.online || !this.foreground || this.protocol < 3) return;
+    if (!this.online || !this.foreground || this.held || this.protocol < 3) return;
     const awaitsAnswer = this.waiting && this.uploading === 0;
     const idle = awaitsAnswer ? 2000 : 10000;
     this.heartbeat = setTimeout((): void => { void this.ping(awaitsAnswer ? 3000 : 5000); },

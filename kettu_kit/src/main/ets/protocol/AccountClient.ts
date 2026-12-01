@@ -119,16 +119,23 @@ function count(value: number): boolean {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
+function validPlan(plan: AccountPlan | null | undefined): boolean {
+  return plan !== null && typeof plan === 'object' && nonempty(plan.id) && nonempty(plan.name) &&
+    count(plan.maxDevices) && count(plan.storageBytes);
+}
+
+function validUsage(usage: AccountUsage | null | undefined): boolean {
+  return usage !== null && typeof usage === 'object' && count(usage.devices) && count(usage.storageBytes);
+}
+
 export function validAccount(reading: AccountReading): boolean {
   return reading !== null && typeof reading === 'object' &&
     reading.account !== null && typeof reading.account === 'object' &&
     nonempty(reading.account.id) && nonempty(reading.account.email) &&
     (reading.account.name === undefined || reading.account.name === null || typeof reading.account.name === 'string') &&
     reading.subscription !== null && typeof reading.subscription === 'object' && nonempty(reading.subscription.status) &&
-    (reading.plan === undefined || reading.plan === null ||
-      (nonempty(reading.plan.id) && nonempty(reading.plan.name) && count(reading.plan.maxDevices) && count(reading.plan.storageBytes))) &&
-    (reading.usage === undefined || reading.usage === null ||
-      (count(reading.usage.devices) && count(reading.usage.storageBytes)));
+    (reading.plan === undefined || reading.plan === null || validPlan(reading.plan)) &&
+    (reading.usage === undefined || reading.usage === null || validUsage(reading.usage));
 }
 
 const CLIENT_KINDS: string[] = ['desktop', 'daemon', 'ios', 'web', 'harmonyos'];
@@ -242,6 +249,11 @@ export class AccountService {
   async me(accessToken: string, language: string): Promise<AccountReading> {
     const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}`, 'Accept-Language': language };
     const reading = JSON.parse(await this.send('/api/v1/me', 'GET', headers, '')) as AccountReading;
+    // Optional plan readings can be absent or malformed without ending a valid sign-in, as on iOS.
+    if (reading !== null && typeof reading === 'object') {
+      reading.plan = validPlan(reading.plan) ? reading.plan : null;
+      reading.usage = validUsage(reading.usage) ? reading.usage : null;
+    }
     if (!validAccount(reading)) {
       throw new AccountError('service');
     }
@@ -351,6 +363,7 @@ export interface AccountViewState {
   busy: boolean;
   reading: AccountReading | null;
   error: string;
+  reason?: string;
 }
 
 export function initialAccountState(): AccountViewState {
@@ -403,7 +416,7 @@ export class AccountSession {
   private dirty: boolean = false;
   private generation: number = 0;
   private refreshing: Promise<string> | null = null;
-  private exchanging: Promise<AccountRelayToken> | null = null;
+  private exchanging: Promise<AccountRelayToken | null> | null = null;
   private checking: Promise<void> | null = null;
   private language: string = 'en';
 
@@ -454,7 +467,7 @@ export class AccountSession {
     if (!this.initialize() || this.state.status === 'signingIn' || this.saved.reading !== null) {
       return;
     }
-    const generation = ++this.generation;
+    const generation = this.advanceGeneration();
     this.publish('', true, true);
     try {
       const verifier = this.crypto.randomToken(32);
@@ -491,7 +504,7 @@ export class AccountSession {
       this.publish('storage', this.state.busy, true);
       return false;
     }
-    ++this.generation;
+    this.advanceGeneration();
     this.saved = emptyAccount();
     this.access = null;
     this.relay = null;
@@ -515,12 +528,18 @@ export class AccountSession {
       }
       return true;
     }
-    const generation = this.generation;
+    // Consume before exchanging so duplicate callbacks cannot reuse the authorization code.
+    try {
+      this.vault.write(JSON.stringify(emptyAccount()));
+    } catch {
+      this.publish('storage');
+      return true;
+    }
+    this.saved.pending = null;
+    // The callback owns completion now, including a late failure to open the browser.
+    const generation = this.advanceGeneration();
     let tokens: AccountTokens | null = null;
     try {
-      // Consume before exchanging so duplicate callbacks cannot reuse the authorization code.
-      this.vault.write(JSON.stringify(emptyAccount()));
-      this.saved.pending = null;
       this.publish('', true, true);
       const error = callback['error'];
       if (error !== undefined) {
@@ -546,7 +565,7 @@ export class AccountSession {
       }
       this.saved = saved;
       this.access = tokens;
-      ++this.generation;
+      this.advanceGeneration();
       this.publish();
     } catch (error) {
       if (generation === this.generation) {
@@ -560,6 +579,12 @@ export class AccountSession {
   }
 
   async signOut(): Promise<boolean> {
+    if (!this.initialized) {
+      this.initialize();
+    }
+    if (this.state.status === 'signingIn') {
+      return this.cancel();
+    }
     const token = this.saved.refreshToken;
     try {
       this.vault.write(JSON.stringify(emptyAccount()));
@@ -567,7 +592,7 @@ export class AccountSession {
       this.publish('storage');
       return false;
     }
-    const generation = ++this.generation;
+    const generation = this.advanceGeneration();
     this.saved = emptyAccount();
     this.access = null;
     this.relay = null;
@@ -586,6 +611,17 @@ export class AccountSession {
     return true;
   }
 
+  async confirmSignOut(confirm: () => Promise<boolean>): Promise<boolean> {
+    if (this.state.status !== 'signedIn') {
+      return false;
+    }
+    const generation = this.generation;
+    if (await confirm() && generation === this.generation) {
+      return this.signOut();
+    }
+    return false;
+  }
+
   async check(): Promise<void> {
     if (!this.initialize() || this.saved.reading === null) {
       return;
@@ -593,11 +629,20 @@ export class AccountSession {
     if (this.checking !== null) {
       return this.checking;
     }
-    this.checking = this.checkAccount();
+    const generation = this.generation;
+    // Publish busy only after sharing the task, since observers can request another check.
+    const checking = Promise.resolve().then(async (): Promise<void> => {
+      if (generation === this.generation) {
+        await this.checkAccount();
+      }
+    });
+    this.checking = checking;
     try {
-      await this.checking;
+      await checking;
     } finally {
-      this.checking = null;
+      if (this.checking === checking) {
+        this.checking = null;
+      }
     }
   }
 
@@ -615,6 +660,52 @@ export class AccountSession {
     return done !== null;
   }
 
+  get hasRelayToken(): boolean {
+    return this.relay !== null && this.relay.expiresAt > this.now();
+  }
+
+  /** Changes across sign-in replacement, including signing back in to the same account. */
+  get sessionGeneration(): number {
+    return this.generation;
+  }
+
+  /**
+   * Credential for the fixed main relay only. It can be an account access token, which must
+   * never be sent to regional or owner-hosted relays. Unknown features use the access token.
+   */
+  async mainRelayCredential(refused: string = '', useRelayToken: boolean = false): Promise<string | null> {
+    if (!this.initialize() || this.saved.reading === null) {
+      return null;
+    }
+    const generation = this.generation;
+    const refusedRelay = this.relay !== null && this.relay.token === refused;
+    if (refusedRelay) {
+      this.relay = null;
+    }
+    try {
+      const access = await this.accessToken(refusedRelay ? '' : refused);
+      if (generation !== this.generation) {
+        return null;
+      }
+      if (!useRelayToken) {
+        return access;
+      }
+      const relay = await this.relayToken(refused);
+      if (generation !== this.generation) {
+        return null;
+      }
+      if (relay !== null) {
+        return relay.token;
+      }
+      // The exchange may have refreshed a refused access token before failing.
+      const current = await this.accessToken();
+      return generation === this.generation ? current : null;
+    } catch (error) {
+      this.handleError(error as Error, generation);
+      return null;
+    }
+  }
+
   /**
    * The relay token the account's relays take in place of the access token, renewed once less
    * than ten minutes of it are left. `refused` forces a fresh token when a relay rejected the
@@ -625,6 +716,9 @@ export class AccountSession {
       return null;
     }
     const generation = this.generation;
+    if (this.relay !== null && this.relay.token === refused) {
+      this.relay = null;
+    }
     try {
       if (this.relay !== null && this.relay.token !== refused &&
         this.relay.expiresAt - RELAY_TOKEN_RENEW_MS > this.now()) {
@@ -634,32 +728,23 @@ export class AccountSession {
         const shared = await this.exchanging;
         return generation === this.generation ? shared : null;
       }
-      this.exchanging = this.exchangeRelayToken();
+      const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> =>
+        this.service.relayToken(token));
+      this.exchanging = exchanging;
       try {
-        const result = await this.exchanging;
+        const result = await exchanging;
         if (generation === this.generation) {
           this.relay = result;
         }
         return generation === this.generation ? result : null;
       } finally {
-        this.exchanging = null;
+        if (this.exchanging === exchanging) {
+          this.exchanging = null;
+        }
       }
     } catch (error) {
       this.handleError(error as Error, generation);
       return null;
-    }
-  }
-
-  private async exchangeRelayToken(): Promise<AccountRelayToken> {
-    let token = await this.accessToken();
-    try {
-      return await this.service.relayToken(token);
-    } catch (error) {
-      if (!(error instanceof AccountError) || error.code !== 'invalid_token') {
-        throw error;
-      }
-      token = await this.accessToken(token);
-      return this.service.relayToken(token);
     }
   }
 
@@ -671,6 +756,9 @@ export class AccountSession {
     const generation = this.generation;
     try {
       let token = await this.accessToken();
+      if (generation !== this.generation) {
+        return null;
+      }
       let result: T;
       try {
         result = await run(token);
@@ -678,7 +766,13 @@ export class AccountSession {
         if (!(error instanceof AccountError) || error.code !== 'invalid_token') {
           throw error;
         }
+        if (generation !== this.generation) {
+          return null;
+        }
         token = await this.accessToken(token);
+        if (generation !== this.generation) {
+          return null;
+        }
         result = await run(token);
       }
       return generation === this.generation ? result : null;
@@ -692,18 +786,9 @@ export class AccountSession {
     const generation = this.generation;
     this.publish('', true);
     try {
-      let token = await this.accessToken();
-      let reading: AccountReading;
-      try {
-        reading = await this.service.me(token, this.language);
-      } catch (error) {
-        if (!(error instanceof AccountError) || error.code !== 'invalid_token') {
-          throw error;
-        }
-        token = await this.accessToken(token);
-        reading = await this.service.me(token, this.language);
-      }
-      if (generation === this.generation) {
+      const reading = await this.authorized(async (token: string): Promise<AccountReading> =>
+        this.service.me(token, this.language));
+      if (reading !== null && generation === this.generation) {
         this.saved.reading = reading;
         this.persist();
         this.publish();
@@ -726,11 +811,14 @@ export class AccountSession {
     if (this.refreshing !== null) {
       return this.refreshing;
     }
-    this.refreshing = this.refreshAccess();
+    const refreshing = this.refreshAccess();
+    this.refreshing = refreshing;
     try {
-      return await this.refreshing;
+      return await refreshing;
     } finally {
-      this.refreshing = null;
+      if (this.refreshing === refreshing) {
+        this.refreshing = null;
+      }
     }
   }
 
@@ -744,7 +832,6 @@ export class AccountSession {
     // Keep rotated credentials in memory even when persistence fails, never reuse the old refresh token.
     this.saved.refreshToken = tokens.refreshToken;
     this.access = tokens;
-    this.relay = null;
     this.persist();
     return tokens.accessToken;
   }
@@ -765,25 +852,25 @@ export class AccountSession {
     }
     if (error instanceof AccountError &&
       ['invalid_grant', 'invalid_token', 'account_disabled'].includes(error.code)) {
-      try {
-        this.vault.write(JSON.stringify(emptyAccount()));
-      } catch {
-        this.access = null;
-        this.relay = null;
-        this.publish('storage');
-        return;
-      }
-      ++this.generation;
+      this.advanceGeneration();
       this.saved = emptyAccount();
       this.access = null;
       this.relay = null;
-      this.dirty = false;
+      try {
+        this.persist();
+      } catch {
+        this.publish('storage');
+        return;
+      }
     }
-    this.publish(this.errorCode(error as Error));
+    this.publish(this.errorCode(error), false, false, error instanceof AccountError ? error.reason : '');
   }
 
   private errorCode(error: Error, surfacingNetwork: boolean = false): string {
     if (error instanceof AccountError) {
+      if (error.reason === 'account_disabled') {
+        return 'account_disabled';
+      }
       // A network failure of a background check keeps the sign-in without surfacing an error,
       // as Kettu for iOS does: the cached reading stays on screen and the next foreground check
       // retries, instead of a red banner the user can do nothing about between two connectivity
@@ -804,11 +891,18 @@ export class AccountSession {
     }
   }
 
-  private publish(error: string = '', busy: boolean = false, signingIn: boolean = false): void {
+  private advanceGeneration(): number {
+    this.refreshing = null;
+    this.exchanging = null;
+    this.checking = null;
+    return ++this.generation;
+  }
+
+  private publish(error: string = '', busy: boolean = false, signingIn: boolean = false, reason: string = ''): void {
     this.state = {
       status: this.saved.reading !== null ? 'signedIn' :
         signingIn || this.saved.pending !== null ? 'signingIn' : 'signedOut',
-      busy: busy, reading: this.saved.reading, error: error,
+      busy: busy, reading: this.saved.reading, error: error, reason: reason,
     };
     this.changed(this.state);
   }

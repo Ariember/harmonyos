@@ -4,6 +4,7 @@
 import { concatBytes, decodeBase64Url, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { verifyRelaySignature } from './Relay';
 import { parseHttpOrigin, trustedRelay } from './Relay';
+import type { HostRelay, OwnRelayEndpoint } from './ProtocolTypes';
 
 export const REGIONS_PATH = '/v1/regions';
 export const PING_PATH = '/v1/ping';
@@ -306,13 +307,14 @@ export function localizedRegionName(
   return fallback;
 }
 
-/** User-selected relay preference on this device across official regions. */
+/** User-selected relay preference across official and owner-hosted relays. */
 export type RelayPreference =
   | { kind: 'auto' }
-  | { kind: 'official'; id: string };
+  | { kind: 'official'; id: string }
+  | { kind: 'own'; origin: string };
 
 /** The preference a stored string holds: `auto`, `official:<id>` or a bare region id.
- * Everything else, own relays included, falls back to automatic for now. */
+ * Owner-hosted relay preferences keep their normalized origin. */
 export function parseRelayPreference(raw: string | null | undefined): RelayPreference {
   if (raw === null || raw === undefined) {
     return { kind: 'auto' };
@@ -326,14 +328,27 @@ export function parseRelayPreference(raw: string | null | undefined): RelayPrefe
     return id.length > 0 ? { kind: 'official', id } : { kind: 'auto' };
   }
   if (text.startsWith('own:')) {
-    // Owner-hosted relays are out of scope; the preference degrades to automatic.
-    return { kind: 'auto' };
+    const parsed = parseHttpOrigin(text.slice('own:'.length));
+    return parsed === null ? { kind: 'auto' } : { kind: 'own', origin: parsed.origin };
   }
   return { kind: 'official', id: text };
 }
 
 export function relayPreferenceRaw(preference: RelayPreference): string {
+  if (preference.kind === 'own') {
+    return `own:${preference.origin}`;
+  }
   return preference.kind === 'auto' ? 'auto' : `official:${preference.id}`;
+}
+
+/** The explicitly declared own endpoint, or the legacy first non-official relay. */
+export function ownRelayEndpoint(relay: HostRelay, main: string): OwnRelayEndpoint | null {
+  if (relay.own !== undefined) {
+    return relay.own;
+  }
+  const url = relay.urls[0];
+  return url !== undefined && !relay.urls.some((origin) => trustedRelay(origin, main))
+    ? { url, pin: relay.pin } : null;
 }
 
 /** A region a host is signed in to, with the host's leg in milliseconds, null before it timed one. */
@@ -452,8 +467,7 @@ export interface RelayOwnEndpoint {
   rtt: number | null;
 }
 
-/** The `relay.own` a channel message holds, parsed only: own relays are out of scope for
- * now, so the result is informational and never dialed. Null when it is not one. */
+/** The `relay.own` a channel message holds, including its optional host leg. */
 export function parseRelayOwnMessage(value: unknown): ({ own: RelayOwnEndpoint | null }) | null {
   const rec = objectOf(value);
   if (rec === null || rec['type'] !== 'relay.own' || !('own' in rec)) {
@@ -472,7 +486,10 @@ export function parseRelayOwnMessage(value: unknown): ({ own: RelayOwnEndpoint |
     return null;
   }
   let pin: string | null = null;
-  if (typeof own['pin'] === 'string' && parsed.protocol === 'https:' && isPin(own['pin'] as string)) {
+  if (own['pin'] !== undefined && own['pin'] !== null) {
+    if (typeof own['pin'] !== 'string' || parsed.protocol !== 'https:' || !isPin(own['pin'] as string)) {
+      return null;
+    }
     pin = own['pin'] as string;
   }
   let rtt: number | null = null;
@@ -507,6 +524,10 @@ export interface RankedEndpointsInput {
   preference: RelayPreference;
   /** Resolves a region id (`main` included) to its official origin, when the device knows it. */
   officialOrigin: (id: string) => string | null;
+  /** The paired host's own endpoint and this device's timing, independent of official relay use. */
+  own?: OwnRelayEndpoint | null;
+  ownDeviceRtt?: number | null;
+  ownHostRtt?: number | null;
 }
 
 /**
@@ -515,9 +536,6 @@ export interface RankedEndpointsInput {
  * the user's selection first. Certificate-pinned regions are dialed with SPKI pinning.
  */
 export function rankedEndpoints(input: RankedEndpointsInput): string[] {
-  if (!input.includeOfficial) {
-    return [];
-  }
   const allowed = (origins: string[]): string[] => {
     if (input.hasRelayToken) {
       return origins;
@@ -528,8 +546,9 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
     return origins.filter((origin) => origin === input.main);
   };
   const official: string[] = [];
-  if (input.hostRegions !== null && input.hasRelayToken) {
-    const ranked = rankRegions(input.hostRegions, (region) => input.deviceRtt(region.origin));
+  if (input.includeOfficial && input.hostRegions !== null && input.hasRelayToken) {
+    const ranked = rankRegions(input.hostRegions.filter((leg) => leg.region.state === 'active'),
+      (region) => input.deviceRtt(region.origin));
     for (const region of ranked) {
       if (!official.includes(region.origin)) {
         official.push(region.origin);
@@ -545,18 +564,22 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   if (!named.includes(input.main) && trustedRelay(input.main, input.main)) {
     named.push(input.main);
   }
-  for (const origin of allowed(named)) {
+  for (const origin of input.includeOfficial ? allowed(named) : []) {
     if (!official.includes(origin)) {
       official.push(origin);
     }
+  }
+  if (input.own && !official.includes(input.own.url)) {
+    official.push(input.own.url);
   }
   if (official.length === 0) {
     return official;
   }
   const ordered = official.map((origin, order) => {
-    const device = input.deviceRtt(origin);
-    let hostLeg: number | null = null;
-    if (input.hostRegions !== null) {
+    const isOwn = input.own?.url === origin;
+    const device = isOwn ? input.ownDeviceRtt ?? null : input.deviceRtt(origin);
+    let hostLeg: number | null = isOwn ? input.ownHostRtt ?? null : null;
+    if (!isOwn && input.hostRegions !== null) {
       for (const leg of input.hostRegions) {
         if (leg.region.origin === origin) {
           hostLeg = leg.hostRtt;
@@ -595,15 +618,25 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
   if (input.preference.kind === 'auto') {
     return ordered;
   }
+  if (input.preference.kind === 'own') {
+    const index = ordered.indexOf(input.preference.origin);
+    if (index >= 0 && input.own?.url === input.preference.origin) {
+      ordered.unshift(ordered.splice(index, 1)[0]);
+    }
+    return ordered;
+  }
   const targetId = input.preference.id;
   const targetOrigin = input.officialOrigin(targetId);
-  const index = ordered.findIndex((origin) => targetOrigin !== null && origin === targetOrigin);
+  const index = ordered.findIndex((origin) => origin !== input.own?.url && targetOrigin !== null && origin === targetOrigin);
   if (index >= 0) {
     const chosen = ordered.splice(index, 1)[0];
     ordered.unshift(chosen);
     return ordered;
   }
   const regionIndex = ordered.findIndex((origin) => {
+    if (origin === input.own?.url) {
+      return false;
+    }
     if (targetId === 'main' && origin === input.main) {
       return true;
     }
@@ -614,7 +647,7 @@ export function rankedEndpoints(input: RankedEndpointsInput): string[] {
         }
       }
     }
-    return false;
+    return parseHttpOrigin(origin)?.hostname.split('.')[0] === targetId;
   });
   if (regionIndex >= 0) {
     const chosen = ordered.splice(regionIndex, 1)[0];
@@ -633,7 +666,7 @@ export async function measureRoundTrips(
   concurrency: number = MEASURE_CONCURRENCY
 ): Promise<Map<string, number | null>> {
   const times = new Map<string, number | null>();
-  const queue = origins.slice();
+  const queue = Array.from(new Set(origins));
   const worker = async (): Promise<void> => {
     while (queue.length > 0) {
       const origin = queue.shift();
@@ -681,7 +714,7 @@ export function parseRegionCache(text: string): RegionListCache | null {
   const signed = rec['signed'] === null || rec['signed'] === undefined ? null : parseSignedRegionList(rec['signed']);
   const etag = rec['etag'];
   const serial = rec['serial'];
-  if (typeof serial !== 'number' || !Number.isSafeInteger(serial) ||
+  if (typeof serial !== 'number' || !Number.isSafeInteger(serial) || serial < -1 ||
     (etag !== null && etag !== undefined && typeof etag !== 'string') ||
     (rec['signed'] !== null && rec['signed'] !== undefined && signed === null)) {
     return null;

@@ -2,7 +2,7 @@ import { asset } from '@kit.AssetStoreKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   currentCryptoPrimitives, decodeBase64Url, HostConnection, HostLink, HostSignal, HarmonyChannelCompression,
-  HarmonyTransportDialer, LiveHostCallbacks, LiveHostOptions, PairedHost, parsePairingLink,
+  HarmonyTransportDialer, HostRelay, LiveHostCallbacks, LiveHostOptions, PairedHost, parsePairingLink,
   registerHarmonyCrypto, utf8Decode, utf8Encode, X25519KeyPair,
 } from '@kettu/kit';
 import { relayRegions } from './RelayRegionStore';
@@ -10,7 +10,7 @@ import { relayRegions } from './RelayRegionStore';
 /** A dialer that pins certificate-pinned relay nodes against the verified region list. */
 function regionPinningDialer(): HarmonyTransportDialer {
   const dialer = new HarmonyTransportDialer();
-  dialer.pinOf = (origin: string): string | null => relayRegions.pinOf(origin);
+  dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
   return dialer;
 }
 
@@ -119,7 +119,22 @@ export class LiveHost {
       const key: X25519KeyPair = await currentCryptoPrimitives().importX25519KeyPair(privateKey);
       this.checkActive(generation);
       let known = JSON.stringify(host);
-      const link = new HostLink(regionPinningDialer(), this.options, {
+      const options: LiveHostOptions = {
+        appVersion: this.options.appVersion,
+        osVersion: this.options.osVersion,
+        device: this.options.device,
+        account: this.options.account,
+        getAccount: this.options.getAccount,
+        getRelayToken: this.options.getRelayToken,
+        getMainRelayToken: this.options.getMainRelayToken,
+        getRelayPin: this.options.getRelayPin,
+        resolveRelayEndpoints: this.options.resolveRelayEndpoints,
+        onRelayDrain: this.options.onRelayDrain,
+        features: this.options.features,
+        hasRelayPreference: (): boolean => relayRegions.preferring.kind !== 'auto',
+        matchesRelayPreference: (origin: string, relay: HostRelay): boolean => relayRegions.matchesPreference(origin, relay),
+      };
+      const link = new HostLink(regionPinningDialer(), options, {
         onReceive: (raw: string): void => this.callbacks.onReceive(raw),
         onState: (signal: HostSignal, reason?: string): void => this.callbacks.onState(signal, reason),
         onConnected: (next: PairedHost, resumed: boolean, deviceId: string): void => {
@@ -169,6 +184,23 @@ export class LiveHost {
   networkChanged(cellularOnly: boolean): void {
     this.cellularOnly = cellularOnly;
     this.link?.networkChanged(cellularOnly);
+  }
+
+  accountChanged(): void {
+    this.link?.accountChanged();
+    this.link?.relayChanged();
+  }
+
+  relayChanged(): void {
+    this.link?.relayChanged();
+  }
+
+  relayRegionsChanged(): void {
+    this.link?.relayRegionsChanged();
+  }
+
+  relayDrained(origin: string): void {
+    this.link?.relayDrained(origin);
   }
 
   retry(): void {

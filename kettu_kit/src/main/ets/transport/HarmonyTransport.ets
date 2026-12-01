@@ -1,14 +1,26 @@
 // HarmonyOS @kit.NetworkKit WebSocket and length-prefixed TCP transport adapters.
 
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { socket, webSocket } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { connection, socket, webSocket } from '@kit.NetworkKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import { HostClosedError } from '../protocol/HostConnection';
-import { connectMessage, connectSocketPath, isRelayDrainMessage, RELAY_URL, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
-import { certificateMatchesPin, parsePinnedHttpHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
-import { concatBytes, encodeBase64Url } from '../crypto/BaseEncoding';
+import { connectMessage, connectSocketPath, isRelayDrainMessage, MAX_RELAY_MESSAGE, RELAY_URL, relayRefusal, relaySocketUrl, trustedRelay } from '../protocol/Relay';
+import { certificateMatchesPin, isWebSocketUpgrade, literalAddress, parsePinnedHttpHead, pinnedTarget, PinnedTarget } from '../protocol/RelayPin';
+import { concatBytes, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { FrameTransport, TransportDialer } from './Transport';
+
+async function socketAddress(host: string, port: number): Promise<socket.NetAddress> {
+  if (literalAddress(host)) {
+    return { address: host, port, family: host.includes(':') ? 2 : 1 };
+  }
+  const addresses = await connection.getAddressesByName(host);
+  if (addresses.length === 0) throw new Error('No address for host');
+  return { address: addresses[0].address, port, family: addresses[0].family };
+}
 
 abstract class BufferedTransport implements FrameTransport {
   private frames: Uint8Array[] = [];
@@ -67,35 +79,52 @@ abstract class BufferedTransport implements FrameTransport {
  * byte of payload is sent — the pin is the only trust anchor, as in Kettu for iOS RelayPin.
  */
 class PinnedSocket {
-  private readonly tls: socket.TLSSocket;
+  private readonly tls: socket.TLSSocket = socket.constructTLSSocketInstance();
+  private released: boolean = false;
   private queue: Uint8Array = new Uint8Array(0);
   private readers: ((chunk: Uint8Array) => void)[] = [];
-  private closeListeners: (() => void)[] = [];
   private closed: boolean = false;
   private failure: Error | null = null;
 
-  private constructor(tls: socket.TLSSocket) {
-    this.tls = tls;
-    tls.on('message', (info: socket.SocketMessageInfo): void => {
-      this.push(new Uint8Array(info.message));
+  /** The caller owns the socket even while DNS, bind or a read is pending. */
+  async withDeadline<T>(timeoutMs: number, operation: () => Promise<T>): Promise<T> {
+    let timer = -1;
+    const timeout = new Promise<T>((_resolve, reject): void => {
+      timer = setTimeout((): void => {
+        reject(new Error('pinned relay timed out'));
+        this.close();
+      }, timeoutMs);
     });
-    tls.on('close', (): void => {
-      this.die(null);
-    });
-    tls.on('error', (err: BusinessError): void => {
-      hilog.warn(0x0000, 'Kettu', 'pinned TLS error %{public}d %{public}s', err.code ?? -1, err.message ?? '');
-      this.die(new Error('pinned TLS failed'));
-    });
+    try {
+      return await Promise.race([operation(), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  static async connect(target: PinnedTarget, pin: string, timeoutMs: number): Promise<PinnedSocket> {
-    const tls = socket.constructTLSSocketInstance();
-    const stream = new PinnedSocket(tls);
+  async connect(target: PinnedTarget, pin: string, timeoutMs: number): Promise<void> {
+    const tls = this.tls;
     try {
-      const secureOptions: socket.TLSSecureOptions = {};
+      const address = await socketAddress(target.host, target.port);
+      if (this.closed) throw new Error('pinned TLS closed');
+      const ipv6 = address.family === 2;
+      await tls.bind({ address: ipv6 ? '::' : '0.0.0.0', family: ipv6 ? 2 : 1, port: 0 });
+      if (this.closed) throw new Error('pinned TLS closed');
+      // bind creates the native socket that owns these listeners.
+      tls.on('message', (info: socket.SocketMessageInfo): void => {
+        this.push(new Uint8Array(info.message));
+      });
+      tls.on('close', (): void => {
+        this.die(null);
+      });
+      tls.on('error', (err: BusinessError): void => {
+        hilog.warn(0x0000, 'Kettu', 'pinned TLS error %{public}d %{public}s', err.code ?? -1, err.message ?? '');
+        this.die(new Error('pinned TLS failed'));
+      });
       const connectOptions: socket.TLSConnectOptions = {
-        address: { address: target.host, port: target.port, family: target.host.includes(':') ? 2 : 1 },
-        secureOptions: secureOptions,
+        address,
+        secureOptions: { protocols: [socket.Protocol.TLSv12, socket.Protocol.TLSv13] },
+        ALPNProtocols: ['http/1.1'],
         // System validation is off deliberately: the node is at a bare IP with a self-signed
         // certificate, so the SPKI pin checked right after connecting is the only trust anchor.
         skipRemoteValidation: true,
@@ -105,13 +134,10 @@ class PinnedSocket {
       // The TLS layer answered no certificate or the wrong one: nothing was sent yet, so
       // closing here leaks nothing but a TCP connection.
       const raw = await tls.getRemoteCertificate();
-      const der = new Uint8Array(raw.data as ArrayBuffer);
-      if (!await certificateMatchesPin(der, pin)) {
+      if (!await certificateMatchesPin(raw.data, pin)) {
         throw new Error('pinned relay certificate mismatch');
       }
-      return stream;
     } catch (error) {
-      tls.close(() => {});
       const failure = error instanceof Error ? error : new Error('pinned relay connect failed');
       const detail = error as BusinessError;
       hilog.info(0x0000, 'Kettu', 'pinned connect to %{public}s failed: %{public}d %{public}s',
@@ -126,6 +152,10 @@ class PinnedSocket {
       reader(chunk);
       return;
     }
+    if (this.queue.length + chunk.length > 1024 * 1024) {
+      this.close();
+      return;
+    }
     this.queue = concatBytes([this.queue, chunk]);
   }
 
@@ -135,22 +165,11 @@ class PinnedSocket {
     }
     this.closed = true;
     this.failure = error ?? new Error('pinned TLS closed');
-    for (const listener of this.closeListeners) {
-      listener();
-    }
     const readers = this.readers;
     this.readers = [];
     for (const reader of readers) {
       reader(new Uint8Array(0));
     }
-  }
-
-  onClose(listener: () => void): void {
-    if (this.closed) {
-      listener();
-      return;
-    }
-    this.closeListeners.push(listener);
   }
 
   /** Reads more bytes, coalescing queued data; zero bytes back means the stream ended. */
@@ -177,6 +196,8 @@ class PinnedSocket {
   }
 
   close(): void {
+    if (this.released) return;
+    this.released = true;
     this.die(null);
     this.tls.close(() => {});
   }
@@ -194,6 +215,9 @@ async function pinnedExchange(stream: PinnedSocket, target: PinnedTarget, path: 
   for (;;) {
     const head = parsePinnedHttpHead(buffer);
     if (head !== null) {
+      if (head.bodyStart > 16 * 1024 || head.bodyLength > 64 * 1024) {
+        throw new Error('pinned relay answer too large');
+      }
       while (buffer.length < head.bodyStart + head.bodyLength) {
         const more = await stream.read();
         if (more.length === 0) {
@@ -224,27 +248,25 @@ export async function pinnedPing(origin: string, pin: string, timeoutMs: number)
   if (target === null) {
     return null;
   }
-  let stream: PinnedSocket | null = null;
-  const timer = setTimeout((): void => {
-    stream?.close();
-  }, timeoutMs);
+  const stream = new PinnedSocket();
   try {
-    stream = await PinnedSocket.connect(target, pin, timeoutMs);
-    const warm = await pinnedExchange(stream, target, '/v1/ping');
-    if (warm < 200 || warm >= 300) {
-      return null;
-    }
-    const started = Date.now();
-    const timed = await pinnedExchange(stream, target, '/v1/ping');
-    if (timed < 200 || timed >= 300) {
-      return null;
-    }
-    return Math.max(0, Date.now() - started);
+    return await stream.withDeadline(timeoutMs, async (): Promise<number | null> => {
+      await stream.connect(target, pin, timeoutMs);
+      const warm = await pinnedExchange(stream, target, '/v1/ping');
+      if (warm < 200 || warm >= 300) {
+        return null;
+      }
+      const started = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+      const timed = await pinnedExchange(stream, target, '/v1/ping');
+      if (timed < 200 || timed >= 300) {
+        return null;
+      }
+      return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP) - started;
+    });
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
-    stream?.close();
+    stream.close();
   }
 }
 
@@ -273,39 +295,24 @@ function readFrame(bytes: Uint8Array): SplitFrame | null {
   }
   const final = (bytes[0] & 0x80) !== 0;
   const opcode = bytes[0] & 0x0f;
-  const masked = (bytes[1] & 0x80) !== 0;
+  if ((bytes[0] & 0x70) !== 0 || (bytes[1] & 0x80) !== 0) throw new Error('invalid relay frame');
   let length = bytes[1] & 0x7f;
   let offset = 2;
+  if (opcode >= WS_CLOSE && (!final || length > 125)) throw new Error('invalid relay control frame');
   if (length === 126) {
-    if (bytes.length < offset + 2) {
-      return null;
-    }
-    length = (bytes[offset] << 8) | bytes[offset + 1];
-    offset += 2;
+    if (bytes.length < 4) return null;
+    length = (bytes[2] << 8) | bytes[3];
+    offset = 4;
   } else if (length === 127) {
-    if (bytes.length < offset + 8) {
-      return null;
-    }
-    const high = (bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
-    const low = (bytes[offset + 4] << 24) | (bytes[offset + 5] << 16) | (bytes[offset + 6] << 8) | bytes[offset + 7];
-    length = high * 4294967296 + (low >>> 0);
-    offset += 8;
+    if (bytes.length < 10) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 10);
+    if (view.getUint32(2) !== 0) throw new Error('relay frame too large');
+    length = view.getUint32(6);
+    offset = 10;
   }
-  if (masked) {
-    offset += 4;
-  }
-  if (bytes.length < offset + length) {
-    return null;
-  }
-  let payload = bytes.slice(offset, offset + length);
-  if (masked) {
-    const mask = bytes.slice(offset - 4, offset);
-    const unmasked = new Uint8Array(payload.length);
-    for (let i = 0; i < payload.length; i++) {
-      unmasked[i] = payload[i] ^ mask[i % 4];
-    }
-    payload = unmasked;
-  }
+  if (length > MAX_RELAY_MESSAGE) throw new Error('relay frame too large');
+  if (bytes.length < offset + length) return null;
+  const payload = bytes.slice(offset, offset + length);
   return { frame: { opcode, final, payload }, rest: bytes.slice(offset + length) };
 }
 
@@ -345,16 +352,11 @@ class PinnedRelayTransport extends BufferedTransport {
   private readonly target: PinnedTarget;
   private drainHandler: ((origin: string) => void) | null = null;
   private origin: string = '';
-  private fragments: Uint8Array[] = [];
-  private fragmentOpcode: number = 0;
 
   private constructor(stream: PinnedSocket, target: PinnedTarget) {
     super();
     this.stream = stream;
     this.target = target;
-    stream.onClose((): void => {
-      this.ended(1006);
-    });
   }
 
   static async join(
@@ -368,177 +370,124 @@ class PinnedRelayTransport extends BufferedTransport {
     if (target === null) {
       throw new Error('pinned relay origin unreadable');
     }
-    const stream = await PinnedSocket.connect(target, pin, 10000);
-    const transport = new PinnedRelayTransport(stream, target);
-    transport.origin = relayOrigin;
-    transport.drainHandler = onDrain !== undefined ? onDrain : null;
-    const path = connectSocketPath(hostId);
+    const stream = new PinnedSocket();
     try {
-      await transport.handshake(relayOrigin, path);
-      const joined = await transport.awaitJoin(token);
-      if (!joined) {
-        throw new Error('relay join refused');
-      }
-      void transport.pump();
-      return transport;
+      return await stream.withDeadline(10000, async (): Promise<FrameTransport> => {
+        await stream.connect(target, pin, 10000);
+        const transport = new PinnedRelayTransport(stream, target);
+        transport.origin = relayOrigin;
+        transport.drainHandler = onDrain !== undefined ? onDrain : null;
+        await transport.handshake(connectSocketPath(hostId));
+        await transport.awaitJoin(token);
+        void transport.pump().catch((): void => {
+          transport.ended(1006);
+          stream.close();
+        });
+        return transport;
+      });
     } catch (error) {
       stream.close();
       throw error instanceof Error ? error : new Error('pinned relay join failed');
     }
   }
 
-  /** The WebSocket upgrade, checked for a 101; Sec-WebSocket-Accept is advisory. */
-  private async handshake(origin: string, path: string): Promise<void> {
-    const key = encodeBase64Url(currentCryptoPrimitives().randomBytes(16));
+  private async handshake(path: string): Promise<void> {
+    const base64 = new util.Base64Helper();
+    const key = base64.encodeToStringSync(currentCryptoPrimitives().randomBytes(16));
+    const digest = cryptoFramework.createMd('SHA1');
+    await digest.update({ data: utf8Encode(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11') });
+    const accept = base64.encodeToStringSync((await digest.digest()).data);
     const request = `GET ${path} HTTP/1.1\r\nHost: ${this.target.hostHeader}\r\nUpgrade: websocket\r\n` +
-      `Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n` +
-      `Sec-WebSocket-Protocol: binary\r\n\r\n`;
+      `Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`;
     const out = new Uint8Array(request.length);
     for (let i = 0; i < request.length; i++) {
       out[i] = request.charCodeAt(i);
     }
     await this.stream.write(out);
     let buffer = new Uint8Array(0);
-    const deadline = Date.now() + 10000;
     for (;;) {
       const head = parsePinnedHttpHead(buffer);
       if (head !== null) {
         if (head.status !== 101) {
           throw new HostClosedError(head.status === 401 || head.status === 403 ? 'forbidden' : 'unreachable');
         }
-        this.leftover = buffer.slice(head.bodyStart + head.bodyLength);
+        if (head.bodyStart > 16 * 1024 || !isWebSocketUpgrade(buffer.subarray(0, head.bodyStart), accept)) {
+          throw new Error('invalid relay WebSocket upgrade');
+        }
+        this.leftover = buffer.slice(head.bodyStart);
         return;
       }
-      if (Date.now() > deadline) {
-        throw new Error('pinned relay handshake timed out');
+      if (buffer.length > 16 * 1024) {
+        throw new Error('pinned relay handshake unreadable');
       }
       const more = await this.stream.read();
       if (more.length === 0) {
         throw new Error('pinned relay closed during handshake');
       }
       buffer = concatBytes([buffer, more]);
-      if (buffer.length > 16 * 1024) {
-        throw new Error('pinned relay handshake unreadable');
-      }
     }
   }
 
   private leftover: Uint8Array = new Uint8Array(0);
 
-  /** Sends the connect JSON as a text frame and reads control text until `joined`. */
-  private async awaitJoin(token: string | null): Promise<boolean> {
-    const text = JSON.stringify(connectMessage(token));
-    const encoded = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) {
-      encoded[i] = text.charCodeAt(i);
-    }
-    await writeFrame(this.stream, WS_TEXT, encoded);
-    const deadline = Date.now() + 10000;
-    let buffer = this.leftover;
+  private async awaitJoin(token: string | null): Promise<void> {
+    await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))));
     for (;;) {
-      const parsed = readFrame(buffer);
-      if (parsed !== null) {
-        buffer = parsed.rest;
-        const frame = parsed.frame;
-        if (frame.opcode === WS_CLOSE) {
-          const code = frame.payload.length >= 2 ? (frame.payload[0] << 8) | frame.payload[1] : 1005;
-          const refusal = relayRefusal(code);
-          throw refusal !== null ? new HostClosedError(refusal) : new Error(`relay closed before join (${code})`);
-        }
-        if (frame.opcode === WS_TEXT) {
-          let body = '';
-          for (let i = 0; i < frame.payload.length; i++) {
-            body += String.fromCharCode(frame.payload[i]);
-          }
-          try {
-            const value = JSON.parse(body) as Record<string, Object>;
-            if (value['type'] === 'joined') {
-              this.leftover = buffer;
-              return true;
-            }
-          } catch {
-            // Control text before joined that is not JSON means nothing.
-          }
-        }
-        if (frame.opcode === WS_PING) {
-          await writeFrame(this.stream, WS_PONG, frame.payload);
-        }
-      } else {
-        if (Date.now() > deadline) {
-          throw new Error('relay join timed out');
-        }
-        const more = await this.stream.read();
-        if (more.length === 0) {
-          throw new Error('relay closed before join');
-        }
-        buffer = concatBytes([buffer, more]);
-      }
-    }
-  }
-
-  /** Reads frames forever: binary Noise frames to the channel, drain text to the store. */
-  private async pump(): Promise<void> {
-    let buffer = this.leftover;
-    for (;;) {
-      let parsed = readFrame(buffer);
-      while (parsed !== null) {
-        buffer = parsed.rest;
-        await this.handle(parsed.frame);
-        parsed = readFrame(buffer);
-      }
-      const more = await this.stream.read();
-      if (more.length === 0) {
-        this.ended(1006);
-        return;
-      }
-      buffer = concatBytes([buffer, more]);
-    }
-  }
-
-  private async handle(frame: WireFrame): Promise<void> {
-    if (frame.opcode === WS_CLOSE) {
-      const code = frame.payload.length >= 2 ? (frame.payload[0] << 8) | frame.payload[1] : 1005;
+      const message = await this.nextMessage();
+      if (message.opcode !== WS_TEXT) continue;
       try {
-        await writeFrame(this.stream, WS_CLOSE, frame.payload);
+        const control = JSON.parse(utf8Decode(message.payload)) as Record<string, Object>;
+        if (control['type'] === 'joined') return;
       } catch {
-        // The peer is leaving either way.
+        // Ignore unrecognized control text until the join deadline.
       }
-      this.ended(code);
-      this.stream.close();
-      return;
     }
-    if (frame.opcode === WS_PING) {
-      await writeFrame(this.stream, WS_PONG, frame.payload);
-      return;
+  }
+
+  private async pump(): Promise<void> {
+    for (;;) {
+      const message = await this.nextMessage();
+      if (message.opcode === WS_BINARY) this.received(message.payload);
+      else if (isRelayDrainMessage(utf8Decode(message.payload))) this.drainHandler?.(this.origin);
     }
-    if (frame.opcode === WS_PONG) {
-      return;
-    }
-    if (frame.opcode === WS_TEXT) {
-      let body = '';
-      for (let i = 0; i < frame.payload.length; i++) {
-        body += String.fromCharCode(frame.payload[i]);
+  }
+
+  /** Control frames may interrupt a fragmented message, including the relay's join reply. */
+  private async nextMessage(): Promise<WireFrame> {
+    let opcode = WS_CONT;
+    let length = 0;
+    const fragments: Uint8Array[] = [];
+    for (;;) {
+      const parsed = readFrame(this.leftover);
+      if (parsed === null) {
+        const more = await this.stream.read();
+        if (more.length === 0) throw new Error('pinned relay closed');
+        this.leftover = concatBytes([this.leftover, more]);
+        continue;
       }
-      // Text frames after joining are the relay's own; only drain carries meaning.
-      if (isRelayDrainMessage(body)) {
-        this.drainHandler?.(this.origin);
+      this.leftover = parsed.rest;
+      const frame = parsed.frame;
+      if (frame.opcode === WS_CLOSE) {
+        const code = frame.payload.length >= 2 ? (frame.payload[0] << 8) | frame.payload[1] : 1005;
+        this.ended(code);
+        await writeFrame(this.stream, WS_CLOSE, frame.payload).catch((): void => {});
+        throw new HostClosedError(relayRefusal(code) ?? 'offline');
       }
-      return;
-    }
-    if (frame.opcode === WS_BINARY || frame.opcode === WS_CONT) {
-      if (frame.opcode === WS_CONT && this.fragments.length === 0) {
-        return;
+      if (frame.opcode === WS_PING) {
+        await writeFrame(this.stream, WS_PONG, frame.payload);
+        continue;
       }
-      if (frame.opcode !== WS_CONT) {
-        this.fragments = [];
-        this.fragmentOpcode = frame.opcode;
+      if (frame.opcode === WS_PONG) continue;
+      if (opcode === WS_CONT && (frame.opcode === WS_TEXT || frame.opcode === WS_BINARY)) {
+        opcode = frame.opcode;
+      } else if (opcode === WS_CONT || frame.opcode !== WS_CONT) {
+        throw new Error('unexpected relay fragment');
       }
-      this.fragments.push(frame.payload);
-      if (frame.final) {
-        const whole = concatBytes(this.fragments);
-        this.fragments = [];
-        this.received(whole);
-      }
+      length += frame.payload.length;
+      if (length > MAX_RELAY_MESSAGE) throw new Error('relay message too large');
+      if (frame.final && fragments.length === 0) return { opcode, final: true, payload: frame.payload };
+      if (frame.payload.length > 0) fragments.push(frame.payload);
+      if (frame.final) return { opcode, final: true, payload: concatBytes(fragments) };
     }
   }
 
@@ -714,7 +663,7 @@ export class HarmonyTransportDialer implements TransportDialer {
     const transport = new HarmonyDirectTcpTransport(tcp);
     try {
       await tcp.connect({
-        address: { address: host, port, family: host.includes(':') ? 2 : 1 },
+        address: await socketAddress(host, port),
         timeout: 6000,
       });
       await tcp.setExtraOptions({ keepAlive: true, TCPNoDelay: true });
@@ -729,12 +678,13 @@ export class HarmonyTransportDialer implements TransportDialer {
     relayOrigin: string,
     hostId: string,
     token: string | null,
-    onDrain?: (origin: string) => void
+    onDrain?: (origin: string) => void,
+    expectedPin?: string
   ): Promise<FrameTransport> {
-    const pin = this.pinOf?.(relayOrigin) ?? null;
+    const pin = expectedPin ?? this.pinOf?.(relayOrigin) ?? null;
     if (pin !== null) {
       // A pinned node takes the relay token only; the access token never leaves trusted domains.
-      return PinnedRelayTransport.join(relayOrigin, hostId, pin, token, onDrain);
+      return PinnedRelayTransport.join(relayOrigin, hostId, pin, expectedPin === undefined ? token : null, onDrain);
     }
     return new HarmonyRelayTransport().join(relayOrigin, hostId, token, onDrain);
   }

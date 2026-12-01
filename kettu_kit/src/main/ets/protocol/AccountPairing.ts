@@ -13,7 +13,8 @@ import { EncryptedChannel } from './Channel';
 import type { ChannelMessage } from './Channel';
 import { DISCOVER_PROLOGUE, pairCode, pairCommit } from './Discovery';
 import type { AccountHost } from './AccountDevices';
-import { HostClosedError } from './HostConnection';
+import { HostClosedError, parseHostWelcome } from './HostConnection';
+import { RELAY_URL, trustedRelay } from './Relay';
 import type { PairedHost } from './HostConnection';
 import type { HelloMessage } from './ProtocolTypes';
 import type { FrameTransport, TransportDialer } from '../transport/Transport';
@@ -87,44 +88,6 @@ export function parsePairNonce(value: unknown): Uint8Array | null {
   }
   const decoded = decodeBase64Url(nonce);
   return decoded !== null && decoded.length === 32 ? decoded : null;
-}
-
-interface WelcomeFields {
-  name: string;
-  platform: string;
-  version: string;
-  addresses: ({ host: string; port: number })[];
-  account: string | null;
-}
-
-function parsePairingWelcome(value: unknown): WelcomeFields | null {
-  const rec = objectOf(value);
-  const host = objectOf(rec?.['host']);
-  if (rec === null || rec['type'] !== 'welcome' || host === null ||
-    typeof host['name'] !== 'string' || (host['name'] as string).length === 0 ||
-    typeof host['platform'] !== 'string' || typeof host['version'] !== 'string') {
-    return null;
-  }
-  const addresses: ({ host: string; port: number })[] = [];
-  const rawAddresses = rec['addresses'];
-  if (Array.isArray(rawAddresses)) {
-    for (const raw of rawAddresses) {
-      const address = objectOf(raw);
-      if (address !== null && typeof address['host'] === 'string' &&
-        typeof address['port'] === 'number' && Number.isInteger(address['port']) &&
-        (address['port'] as number) > 0 && (address['port'] as number) <= 65535 && addresses.length < 16) {
-        addresses.push({ host: address['host'] as string, port: address['port'] as number });
-      }
-    }
-  }
-  const account = rec['account'];
-  return {
-    name: host['name'] as string,
-    platform: host['platform'] as string,
-    version: host['version'] as string,
-    addresses,
-    account: typeof account === 'string' ? account : null,
-  };
 }
 
 /**
@@ -283,11 +246,13 @@ export class AccountPairing {
           this.lastClosing = typeof value['reason'] === 'string' ? value['reason'] as string : null;
           continue;
         }
-        const welcome = parsePairingWelcome(message.value);
-        if (welcome === null) {
-          continue;
-        }
-        return this.added(welcome, opened.origin);
+        if (value?.['type'] !== 'welcome') continue;
+        const endpoint: PairedHost = {
+          id: this.host.publicKey, hostKey: this.host.publicKey, name: this.host.name,
+          platform: this.host.platform, version: '', route: 'relay', addresses: [],
+          relay: { id: this.host.relayId, urls: this.host.relays.slice() }, lastRelay: opened.origin,
+        };
+        return this.added(parseHostWelcome(message.value, endpoint));
       }
     } catch {
       if (this.done) {
@@ -334,18 +299,10 @@ export class AccountPairing {
     this.transport?.close();
   }
 
-  private added(welcome: WelcomeFields, origin: string): void {
+  private added(paired: PairedHost): void {
     if (this.done) {
       return;
     }
-    const key = this.host.publicKey;
-    const paired: PairedHost = {
-      id: key, hostKey: key, name: welcome.name, platform: welcome.platform,
-      version: welcome.version, route: 'relay', addresses: welcome.addresses,
-      relay: { id: this.host.relayId, urls: this.host.relays.slice() },
-      account: welcome.account !== null ? welcome.account : undefined,
-      lastRelay: origin,
-    };
     this.done = true;
     this.transport?.close();
     this.step({ kind: 'added', host: paired });
@@ -459,6 +416,7 @@ export interface DialAccountHostOptions {
   stagger?: number;
   /** Asks the account for a relay token; `refused` forces a fresh one for the retry. */
   getRelayToken: (refused: string) => Promise<string | null>;
+  getMainRelayToken?: (refused: string) => Promise<string | null>;
 }
 
 /**
@@ -473,12 +431,16 @@ export async function dialAccountHost(
 ): Promise<{ transport: FrameTransport; origin: string }> {
   const timeout = options.timeout ?? 15000;
   const stagger = options.stagger ?? 2000;
-  const token = await options.getRelayToken('');
+  const origins = host.relays.filter((origin: string): boolean => trustedRelay(origin, RELAY_URL));
+  if (origins.length === 0) throw new AccountPairingUnreached('unreachable');
+  const getToken = origins.every((origin: string): boolean => origin === RELAY_URL)
+    ? options.getMainRelayToken ?? options.getRelayToken : options.getRelayToken;
+  const token = await getToken('');
   if (token === null) {
     throw new AccountPairingUnreached('signed_out');
   }
   const attempt = (usedToken: string): Promise<{ transport: FrameTransport; origin: string }> =>
-    raceRelays(host.relays, host.relayId, usedToken, dialer, timeout, stagger);
+    raceRelays(origins, host.relayId, usedToken, dialer, timeout, stagger);
   try {
     return await attempt(token);
   } catch (error) {
@@ -487,7 +449,7 @@ export async function dialAccountHost(
     }
   }
   // Every relay refused the token: one retry with a fresh one, as the hosts allow.
-  const fresh = await options.getRelayToken(token);
+  const fresh = await getToken(token);
   if (fresh === null) {
     throw new AccountPairingUnreached('signed_out');
   }
@@ -550,10 +512,13 @@ async function raceRelays(
     };
     timers.push(setTimeout((): void => finish(verdict()), timeout));
     const start = (index: number): void => {
-      if (settled || index >= origins.length) {
+      if (settled || index < started || index >= origins.length) {
         return;
       }
       started = Math.max(started, index + 1);
+      if (started < origins.length) {
+        timers.push(setTimeout((): void => start(index + 1), stagger));
+      }
       remaining++;
       const origin = origins[index];
       dialer.dialRelay(origin, hostId, token).then((transport: FrameTransport): void => {
@@ -574,9 +539,5 @@ async function raceRelays(
       });
     };
     start(0);
-    for (let index = 1; index < origins.length; index++) {
-      const at = index;
-      timers.push(setTimeout((): void => start(at), stagger * index));
-    }
   });
 }

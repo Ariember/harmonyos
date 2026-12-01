@@ -124,10 +124,12 @@ export struct HomeSessionsTab {
         this.GreetingHeader();
       }
 
-      if (this.store.listError) {
+      if (this.store.hostStorageError || (this.store.selectedHostId === null
+        ? this.store.failedListHosts.length > 0 : this.store.failedListHosts.includes(this.store.selectedHostId))) {
         ListItem() {
           Row({ space: 8 }) {
-            Text(this.strings.sessionActionFailed).fontColor(this.palette.danger);
+            Text(this.store.hostStorageError ? this.strings.hostStorageFailed : this.strings.sessionListFailed)
+              .fontColor(this.palette.danger);
             Button(this.strings.retry).onClick(() => { void this.store.refreshSessions(); });
           }.padding(12);
         }

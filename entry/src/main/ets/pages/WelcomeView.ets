@@ -7,7 +7,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { parsePairingLink } from '@kettu/kit';
 import type { AppStore, LanguagePreference } from '../state/AppStore';
 import { scanPairingQr } from '../state/PairingScanner';
-import { ACCOUNT_STATE_KEY, accountMessage, accountSession, signInAccount } from '../state/AccountState';
+import { ACCOUNT_STATE_KEY, accountMessage, accountSession, confirmAccountSignOut, openAccountDevices,
+  signInAccount } from '../state/AccountState';
 import { AccountViewState, initialAccountState } from '@kettu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
@@ -331,6 +332,19 @@ export struct WelcomeView {
             onTap: () => { void accountSession.signOut(); },
           });
         }
+        if (this.account.error === 'device_limit' || this.account.error === 'revocation') {
+          KettuButton({
+            text: this.isZh() ? '在 kettu.sh 管理设备' : 'Manage devices on kettu.sh',
+            buttonStyle: 'subtle', palette: this.palette, textSizeIndex: this.store.textSizeIndex,
+            onTap: () => {
+              void openAccountDevices(this.getUIContext().getHostContext(), this.isZh()).catch(() => {
+                this.getUIContext().getPromptAction().showToast({
+                  message: this.isZh() ? '无法打开账号网页' : 'Could not open the account page',
+                });
+              });
+            },
+          });
+        }
         KettuButton({
           text: this.account.status === 'signedIn' ? (this.isZh() ? '退出登录' : 'Sign out') : this.strings.onbContinueLocal,
           buttonStyle: 'subtle',
@@ -338,7 +352,7 @@ export struct WelcomeView {
           textSizeIndex: this.store.textSizeIndex,
           onTap: () => {
             if (this.account.status === 'signedIn') {
-              void accountSession.signOut();
+              void confirmAccountSignOut(this.getUIContext(), this.isZh()).catch(() => {});
             } else if (accountSession.cancel()) {
               this.store.onboardingStep = 'pair';
             }

@@ -3,7 +3,7 @@
 // pinned node's origin into host, port and Host header, and the minimal HTTP/1.1 response head
 // the pinned ping reads. Ported from Kettu for iOS RelayPin.swift; pure logic, no platform APIs.
 
-import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
+import { decodeBase64Url, encodeBase64Url, utf8Decode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 
 const PIN_LEN = 32;
@@ -49,7 +49,7 @@ function element(bytes: Uint8Array, offset: number): DerElement | null {
     }
     length = 0;
     for (let i = 0; i < count; i++) {
-      length = (length << 8) | bytes[content + i];
+      length = length * 256 + bytes[content + i];
     }
     content += count;
   }
@@ -109,8 +109,7 @@ export function literalAddress(host: string): boolean {
 }
 
 /**
- * A `https://<ip>[:port]` pinned origin broken into host, port and Host header, or null for a
- * name or a non-https origin: pinning protects only what a certificate can pin.
+ * The address of a pinned HTTPS relay. An owner-hosted relay may also use a DNS name.
  */
 export function pinnedTarget(origin: string): PinnedTarget | null {
   const match = /^https:\/\/(\[[0-9a-fA-F:]+\]|[^/:]+)(?::(\d+))?$/.exec(origin);
@@ -123,7 +122,7 @@ export function pinnedTarget(origin: string): PinnedTarget | null {
     return null;
   }
   const trimmed = rawHost.startsWith('[') ? rawHost.slice(1, -1) : rawHost;
-  if (trimmed.length === 0 || !literalAddress(trimmed)) {
+  if (!literalAddress(trimmed) && (!/^[a-zA-Z0-9.-]+$/.test(trimmed) || /^[\d.]+$/.test(trimmed))) {
     return null;
   }
   const formatted = trimmed.includes(':') ? `[${trimmed}]` : trimmed;
@@ -186,6 +185,26 @@ export function parsePinnedHttpHead(bytes: Uint8Array): PinnedHttpHead | null {
     }
   }
   return { status, bodyLength, bodyStart: end + 4 };
+}
+
+/** RFC 6455 requires the server to acknowledge the challenge and upgrade. */
+export function isWebSocketUpgrade(header: Uint8Array, accept: string): boolean {
+  let upgrade = false;
+  let connection = false;
+  let acceptance: string | null = null;
+  for (const line of utf8Decode(header).split('\r\n').slice(1)) {
+    const colon = line.indexOf(':');
+    if (colon < 0) continue;
+    const name = line.slice(0, colon).toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    if (name === 'upgrade') upgrade = value.toLowerCase() === 'websocket';
+    if (name === 'connection') connection = value.toLowerCase().split(',').some((v) => v.trim() === 'upgrade');
+    if (name === 'sec-websocket-accept') {
+      if (acceptance !== null) return false;
+      acceptance = value;
+    }
+  }
+  return connection && upgrade && acceptance === accept;
 }
 
 /** Whether a pin string is a valid base64url SHA-256 fingerprint, as the list carries them. */

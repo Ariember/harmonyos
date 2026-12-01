@@ -9,5 +9,6 @@ export interface FrameTransport {
 
 export interface TransportDialer {
   dialDirect(host: string, port: number): Promise<FrameTransport>;
-  dialRelay(relayOrigin: string, hostId: string, token: string | null, onDrain?: (origin: string) => void): Promise<FrameTransport>;
+  dialRelay(relayOrigin: string, hostId: string, token: string | null, onDrain?: (origin: string) => void,
+    expectedPin?: string): Promise<FrameTransport>;
 }

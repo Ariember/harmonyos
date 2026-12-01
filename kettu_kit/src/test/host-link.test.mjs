@@ -13,7 +13,7 @@ async function until(predicate) {
   assert.fail('Host state did not settle');
 }
 
-async function fixture(t, welcome = () => ({})) {
+async function fixture(t, welcome = () => ({}), options = {}) {
   const crypto = currentCryptoPrimitives();
   const hostKey = await crypto.generateX25519KeyPair();
   const key = await crypto.generateX25519KeyPair();
@@ -75,7 +75,7 @@ async function fixture(t, welcome = () => ({})) {
       };
     },
   };
-  const link = new HostLink(dialer, { appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' } }, {
+  const link = new HostLink(dialer, { appVersion: '1', osVersion: 'HarmonyOS', device: { name: 'Phone', model: 'Test' }, ...options }, {
     onState(state) { states.push(state); },
     onConnected(host, resumed, deviceId) { connections.push({ host, resumed, deviceId }); },
     onReceive(raw) { received.push(JSON.parse(raw)); },
@@ -137,6 +137,66 @@ test('background pace and network probes are control messages outside receive ac
   await until(() => f.rounds[0].messages.some(message => message.type === 'pong'));
   assert.deepEqual(f.received, []);
   assert.equal(f.rounds[0].messages.some(message => message.type === 'ack'), false);
+});
+
+test('reconnect reads the current account and sign-out omits a stale account', async t => {
+  let account = 'account-one';
+  const f = await fixture(t, () => ({}), { account: 'stale', getAccount: () => account });
+  assert.equal(f.rounds[0].hello.account, 'account-one');
+  account = 'account-two';
+  f.rounds[0].drop();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].hello.account, 'account-two');
+  account = undefined;
+  f.rounds[1].drop();
+  await until(() => f.connections.length === 3);
+  assert.equal(f.rounds[2].hello.account, undefined);
+});
+
+test('account changes disconnect another account host and reconnect when allowed', async t => {
+  let account = 'account-one';
+  const f = await fixture(t, () => ({ account: 'account-one' }), { getAccount: () => account });
+  account = 'account-two';
+  f.link.accountChanged();
+  assert.equal(f.rounds[0].closed, true);
+  assert.equal(f.link.signal, 'unreachable');
+  f.link.networkChanged(false);
+  await delay(10);
+  assert.equal(f.rounds.length, 1);
+  account = undefined;
+  f.link.accountChanged();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].hello.account, undefined);
+});
+
+test('a host that refused an account wakes when the account changes', async t => {
+  let account = 'account-one';
+  const f = await fixture(t, () => ({}), { getAccount: () => account });
+  await f.rounds[0].send({ type: 'closing', reason: 'other_account' });
+  await until(() => f.link.signal === 'unreachable');
+  f.link.networkChanged(false);
+  await delay(10);
+  assert.equal(f.rounds.length, 1);
+  account = 'account-two';
+  f.link.accountChanged();
+  await until(() => f.connections.length === 2);
+  assert.equal(f.rounds[1].hello.account, 'account-two');
+});
+
+test('network recovery cancels the old dial and resets backoff', async t => {
+  const f = await fixture(t);
+  let resolveOld;
+  let oldClosed = false;
+  const dial = f.dialer.dialDirect;
+  f.dialer.dialDirect = () => new Promise(resolve => { resolveOld = resolve; });
+  f.rounds[0].drop();
+  await until(() => resolveOld !== undefined);
+  f.link.failures = 5;
+  f.dialer.dialDirect = dial;
+  f.link.networkChanged(false);
+  resolveOld({ close() { oldClosed = true; } });
+  await until(() => f.connections.length === 2 && oldClosed);
+  assert.equal(f.link.failures, 0);
 });
 
 test('closing rejects pending requests and closes the transport', async t => {

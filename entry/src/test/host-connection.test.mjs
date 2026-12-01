@@ -1,0 +1,501 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import * as kit from '../../../kettu_kit/src/main/ets/index.ts';
+
+const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
+const source = path => stripTypeScriptTypes(read(path).replace(/^@Observed\r?\n/gm, ''))
+  .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+
+function gate() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function discoveryFixture() {
+  const storage = new Map();
+  const requests = [];
+  const account = {
+    state: { status: 'signedIn', reading: { account: { id: 'account-one' } } },
+    sessionGeneration: 1,
+    async clients() { return []; },
+  };
+  const regions = {
+    relayOn: true,
+    async mainCredential() { return 'fixture-main-credential'; },
+  };
+  const f = { account, regions, requests, respond: async () => ({ responseCode: 200, result: '{"hosts":[]}' }) };
+  const http = {
+    RequestMethod: { GET: 'GET' }, HttpDataType: { STRING: 'STRING' },
+    createHttp: () => ({
+      async request(url, options) { requests.push({ url, options }); return f.respond(url, options); },
+      destroy() {},
+    }),
+  };
+  const factory = new Function(...Object.keys(kit), 'http', 'accountSession', 'relayRegions', 'AppStorage',
+    source('state/AccountComputers.ets') + '\nreturn { refreshAccountComputers, fetchHosts, ACCOUNT_COMPUTERS_KEY };');
+  const loaded = factory(...Object.values(kit), http, account, regions, {
+    get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value),
+  });
+  return Object.assign(f, {
+    refresh: loaded.refreshAccountComputers,
+    fetchHosts: loaded.fetchHosts,
+    state: () => storage.get(loaded.ACCOUNT_COMPUTERS_KEY),
+  });
+}
+
+test('account discovery includes known keys, uses only the main origin and disables redirects', async () => {
+  const f = discoveryFixture();
+  const publicKey = kit.encodeBase64Url(new Uint8Array(32));
+  f.respond = async () => ({ responseCode: 200, result: JSON.stringify({ hosts: [{
+    id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', key: publicKey, name: 'Renamed', platform: 'linux',
+  }] }) });
+  await f.refresh([{ id: 'saved', publicKey, name: 'Old name', platform: 'linux' }]);
+  assert.equal(f.state().status, 'ready');
+  assert.deepEqual(f.state().computers.map(row => [row.name, row.state]), [['Renamed', { kind: 'added', hostId: 'saved' }]]);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].url, kit.RELAY_URL + '/v1/hosts');
+  assert.equal(f.requests[0].options.maxRedirects, 0);
+  assert.equal(f.requests[0].options.maxLimit, 64 * 1024);
+});
+
+test('main discovery transport rejects every non-main origin before sending credentials', async () => {
+  const f = discoveryFixture();
+  for (const origin of ['https://owner.example', kit.RELAY_URL + '/other', kit.RELAY_URL + '.invalid']) {
+    assert.equal(await f.fetchHosts(origin, 'fixture-main-credential'), null);
+  }
+  assert.equal(f.requests.length, 0);
+  assert.equal((await f.fetchHosts(kit.RELAY_URL, 'fixture-main-credential')).status, 200);
+  assert.equal(f.requests[0].url, kit.RELAY_URL + '/v1/hosts');
+});
+
+test('failed relay and account reads expose unavailable while disabled relays make no request', async () => {
+  const f = discoveryFixture();
+  f.respond = async () => ({ responseCode: 503, result: '' });
+  await f.refresh([]);
+  assert.equal(f.state().status, 'unavailable');
+  f.regions.relayOn = false;
+  f.regions.mainCredential = async () => { assert.fail('disabled relay must not request credentials'); };
+  await f.refresh([]);
+  assert.equal(f.requests.length, 1);
+  f.regions.relayOn = true;
+  f.regions.mainCredential = async () => 'fixture-main-credential';
+  f.account.clients = async () => null;
+  f.respond = async () => ({ responseCode: 200, result: '{"hosts":[]}' });
+  await f.refresh([]);
+  assert.equal(f.state().status, 'unavailable');
+});
+
+test('latest discovery wins and sign-out cannot be overwritten by an old response', async () => {
+  const f = discoveryFixture();
+  const held = gate();
+  const dispatched = gate();
+  f.respond = async () => { dispatched.resolve(); return held.promise; };
+  const old = f.refresh([]);
+  await dispatched.promise;
+  f.respond = async () => ({ responseCode: 503, result: '' });
+  await f.refresh([]);
+  held.resolve({ responseCode: 200, result: '{"hosts":[]}' });
+  await old;
+  assert.equal(f.state().status, 'unavailable');
+  const late = gate();
+  const sent = gate();
+  f.respond = async () => { sent.resolve(); return late.promise; };
+  const pending = f.refresh([]);
+  await sent.promise;
+  f.account.state = { status: 'signedOut', reading: null };
+  await f.refresh([]);
+  late.resolve({ responseCode: 200, result: '{"hosts":[]}' });
+  await pending;
+  assert.deepEqual(f.state(), { status: 'signedOut', computers: [] });
+});
+
+test('an account switch clears previous rows and drops in-flight discovery data', async () => {
+  const f = discoveryFixture();
+  const known = [{ id: 'saved', publicKey: '', name: 'Private desktop', platform: 'linux', account: 'account-one' }];
+  await f.refresh(known);
+  assert.equal(f.state().computers.length, 1);
+  const held = gate();
+  f.account.state.reading.account.id = 'account-two';
+  f.account.clients = async () => held.promise;
+  const pending = f.refresh(known);
+  assert.deepEqual(f.state(), { status: 'loading', computers: [] });
+  held.resolve([]);
+  await pending;
+  assert.deepEqual(f.state().computers, []);
+});
+
+test('main discovery delegates credentials and retries a refusal only once', async () => {
+  const f = discoveryFixture();
+  const credentials = [];
+  f.regions.mainCredential = async (refused = '') => {
+    credentials.push(refused);
+    return refused === '' ? 'first-main-credential' : 'renewed-main-credential';
+  };
+  f.respond = async (_url, options) => options.header.Authorization === 'Bearer first-main-credential'
+    ? { responseCode: 401, result: '' }
+    : { responseCode: 200, result: '{"hosts":[]}' };
+  await f.refresh([]);
+  assert.equal(f.state().status, 'ready');
+  assert.deepEqual(credentials, ['', 'first-main-credential']);
+  assert.deepEqual(f.requests.map((r) => r.url), [kit.RELAY_URL + '/v1/hosts', kit.RELAY_URL + '/v1/hosts']);
+  assert.ok(f.requests.every((r) => r.options.maxRedirects === 0));
+});
+
+test('main discovery bounds repeated refusal and never retries unchanged or missing credentials', async () => {
+  for (const renewed of [null, 'same-credential', 'new-credential']) {
+    const f = discoveryFixture();
+    let asked = 0;
+    f.regions.mainCredential = async () => ++asked === 1 ? 'same-credential' : renewed;
+    f.respond = async () => ({ responseCode: 401, result: '' });
+    await f.refresh([]);
+    assert.equal(asked, 2);
+    assert.equal(f.requests.length, renewed === 'new-credential' ? 2 : 1);
+    assert.equal(f.state().status, 'unavailable');
+  }
+});
+
+test('main discovery never refreshes the next session for a late refusal', async () => {
+  const f = discoveryFixture();
+  const held = gate();
+  const sent = gate();
+  let asked = 0;
+  f.regions.mainCredential = async () => { asked++; return 'old-credential'; };
+  f.respond = async () => { sent.resolve(); return held.promise; };
+  const pending = f.refresh([]);
+  await sent.promise;
+  f.account.sessionGeneration++;
+  held.resolve({ responseCode: 401, result: '' });
+  await pending;
+  assert.equal(asked, 1);
+  assert.equal(f.requests.length, 1);
+});
+
+test('main discovery drops a credential obtained across same-account re-login', async () => {
+  const f = discoveryFixture();
+  const held = gate();
+  f.regions.mainCredential = async () => held.promise;
+  const pending = f.refresh([]);
+  f.account.sessionGeneration++;
+  held.resolve('old-credential');
+  await pending;
+  assert.equal(f.requests.length, 0);
+});
+
+test('same-account re-login clears discovery rows and drops previous responses', async () => {
+  const f = discoveryFixture();
+  await f.refresh([{ id: 'saved', publicKey: '', name: 'Desktop', platform: 'linux', account: 'account-one' }]);
+  assert.equal(f.state().computers.length, 1);
+  const held = gate();
+  const sent = gate();
+  f.respond = async () => { sent.resolve(); return held.promise; };
+  const old = f.refresh([]);
+  await sent.promise;
+  f.account.sessionGeneration++;
+  const clients = gate();
+  f.account.clients = async () => clients.promise;
+  f.respond = async () => ({ responseCode: 503, result: '' });
+  const current = f.refresh([]);
+  assert.deepEqual(f.state(), { status: 'loading', computers: [] });
+  clients.resolve([]);
+  await current;
+  held.resolve({ responseCode: 200, result: '{"hosts":[]}' });
+  await old;
+  assert.equal(f.state().status, 'unavailable');
+});
+
+test('main discovery cancels a pending retry after sign-in replacement or relay disable', async () => {
+  for (const switchAccount of [false, true]) {
+    const f = discoveryFixture();
+    const held = gate();
+    const retrying = gate();
+    f.regions.mainCredential = async (refused = '') => {
+      if (refused === '') return 'first-credential';
+      retrying.resolve();
+      return held.promise;
+    };
+    f.respond = async () => ({ responseCode: 401, result: '' });
+    const pending = f.refresh([]);
+    await retrying.promise;
+    if (switchAccount) f.account.sessionGeneration++;
+    else f.regions.relayOn = false;
+    held.resolve('new-credential');
+    await pending;
+    assert.equal(f.requests.length, 1);
+  }
+});
+
+function storeFixture() {
+  const saved = [];
+  const pairings = [];
+  const links = [];
+  const notices = [];
+  const account = {
+    state: { status: 'signedIn', reading: { account: { id: 'account-one' } } },
+    async relayToken() { return { token: 'fixture-relay-token' }; },
+  };
+  const regions = {
+    relayOn: true, onStateChange: null,
+    async mainCredential() { return 'fixture-main-credential'; },
+    resolveEndpoints: () => [kit.RELAY_URL], officialPinOf: () => null,
+    signedList: () => ({ key: 'fixture', payload: 'fixture', signature: 'fixture' }),
+    preferredRegions: () => ['main'],
+    async registerOwnRelays(relays) { notices.push(['own', relays]); },
+    async adoptHostOwn(id, raw) { notices.push(['hostOwn', id, raw]); },
+    failed() { notices.push(['failed']); },
+  };
+  const f = { account, regions, saved, pairings, links, notices,
+    key: async () => ({ publicKey: new Uint8Array(32), privateKey: new Uint8Array(32) }) };
+  class Pairing {
+    constructor(host, key, hello, connect, onStep) {
+      this.onStep = onStep;
+      this.key = key;
+      this.hello = hello;
+      this.connect = connect;
+      pairings.push(this);
+    }
+    async run() { this.running = true; }
+    cancel() { this.cancelled = true; }
+    async confirm() { this.onStep({ kind: 'compare', code: '123456', matched: true }); }
+  }
+  class LiveHost {
+    constructor(options, callbacks) { Object.assign(this, { options, callbacks, controls: [] }); links.push(this); }
+    static async savePairedHost(host, privateKey) { saved.push(host); if (f.save) await f.save(); }
+    static async loadPairedHosts() { return []; }
+    static async forgetHost() {}
+    setForeground() {}
+    networkChanged() {}
+    accountChanged() { this.accountChanges = (this.accountChanges ?? 0) + 1; }
+    relayChanged() {}
+    relayRegionsChanged() { this.regionChanges = (this.regionChanges ?? 0) + 1; }
+    relayDrained(origin) { this.drained = (this.drained ?? []).concat(origin); }
+    disconnect() {}
+    async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
+  }
+  const deps = { ...kit, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+    HarmonyTransportDialer: class {},
+    dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
+    deviceKey: () => f.key(), deviceInfo: { marketName: 'Test', osFullName: 'HarmonyOS' },
+    refreshAccountComputers: async known => { notices.push(['discovery', known]); } };
+  const Store = new Function(...Object.keys(deps), source('state/AppStore.ets') + '\nreturn AppStore;')(...Object.values(deps));
+  f.store = new Store();
+  return f;
+}
+
+const computer = { state: { kind: 'connect', host: { relayId: 'aaaaaaaaaaaaaaaaaaaaaaaaaa',
+  publicKey: kit.encodeBase64Url(new Uint8Array(32)), name: 'Desktop', platform: 'linux', relays: [kit.RELAY_URL] } } };
+
+test('closing or replacing the pairing sheet during key loading prevents a late pairing', async () => {
+  for (const rejected of [false, true]) {
+    const f = storeFixture();
+    const held = gate();
+    f.key = () => held.promise;
+    const pending = f.store.pairWithComputer(computer);
+    f.store.openPairingSheet();
+    if (rejected) held.reject(new Error('key unavailable'));
+    else held.resolve({ publicKey: new Uint8Array(32), privateKey: new Uint8Array(32) });
+    await pending;
+    assert.equal(f.pairings.length, 0);
+    assert.equal(f.store.pairing.kind, 'link');
+    assert.equal(f.store.pairing.step, 'input');
+  }
+});
+
+test('account comparison publishes matched and a late save preserves a newer sheet', async () => {
+  const f = storeFixture();
+  await f.store.pairWithComputer(computer);
+  f.pairings[0].onStep({ kind: 'compare', code: '123456', matched: false });
+  f.store.confirmPairing();
+  await Promise.resolve();
+  assert.equal(f.store.pairing.matched, true);
+  const saved = gate();
+  f.save = () => saved.promise;
+  f.store.reconnect = async () => {};
+  const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'relay', addresses: [] };
+  const pending = f.store.finishAccountPairing(host, f.pairings[0].key.privateKey, f.store.pairingGeneration);
+  f.store.openPairingSheet();
+  saved.resolve();
+  await pending;
+  assert.equal(f.saved.length, 1);
+  assert.equal(f.store.hosts.length, 1);
+  assert.equal(f.store.pairing.kind, 'link');
+  assert.equal(f.store.pairing.step, 'input');
+  assert.equal(f.store.pairing.active, true);
+});
+
+test('pairing and live host delegate main credentials to the region store', async () => {
+  const f = storeFixture();
+  const refusedCredentials = [];
+  f.regions.mainCredential = async (refused = '') => {
+    refusedCredentials.push(refused);
+    return refused === 'refused-credential' ? null : 'fixture-main-credential';
+  };
+  await f.store.pairWithComputer(computer);
+  await f.pairings[0].connect();
+  const link = f.store.newLink('host');
+  assert.equal(await f.dialOptions.getMainRelayToken(''), 'fixture-main-credential');
+  assert.equal(await f.dialOptions.getMainRelayToken('refused-credential'), null);
+  assert.equal(await link.options.getMainRelayToken(), 'fixture-main-credential');
+  assert.equal(await link.options.getMainRelayToken('refused-credential'), null);
+  assert.deepEqual(refusedCredentials, ['', 'refused-credential', '', 'refused-credential']);
+  assert.equal(await f.dialOptions.getRelayToken(''), 'fixture-relay-token');
+  assert.equal(await link.options.getRelayToken(), 'fixture-relay-token');
+});
+
+test('store forwards current account and keeps owner relay available while signed out', async () => {
+  const f = storeFixture();
+  f.store.accountChanged();
+  const link = f.store.newLink('host');
+  f.store.connections.set('host', link);
+  assert.equal(link.options.getAccount(), 'account-one');
+  f.account.state = { status: 'signedOut', reading: null };
+  f.store.accountChanged();
+  assert.equal(link.options.getAccount(), undefined);
+  assert.equal(link.accountChanges, 1);
+  const relay = { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] };
+  assert.deepEqual(link.options.resolveRelayEndpoints(relay), []);
+  relay.own = { url: 'https://owner.example', pin: kit.encodeBase64Url(new Uint8Array(32)) };
+  assert.deepEqual(link.options.resolveRelayEndpoints(relay), [relay.own.url]);
+});
+
+test('store forwards host relay information and resends preferences on every connection', async () => {
+  const f = storeFixture();
+  const link = f.store.newLink('host');
+  f.store.connections.set('host', link);
+  const host = { id: 'host', hostKey: 'host', name: 'Desktop', platform: 'linux', version: '1', route: 'direct',
+    addresses: [], relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } };
+  f.store.savedHosts.set('host', host);
+  f.store.clients.set('host', { wire: { identify() {}, listSessions: () => ({ id: 1 }) }, async call() {} });
+  link.callbacks.onReceive(JSON.stringify({ type: 'relay.own', own: null }));
+  assert.equal(f.notices[0][0], 'hostOwn');
+  for (let round = 0; round < 2; round++) {
+    f.store.connected(host, true, 'phone');
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  assert.equal(link.controls.length, 2);
+  assert.equal(f.notices.some(notice => notice[0] === 'own'), true);
+});
+
+function listHost(f, id, answer) {
+  const host = { id, name: id, platform: 'linux', version: '1', route: 'direct', addresses: [] };
+  const link = f.store.newLink(id);
+  f.store.connections.set(id, link);
+  let requests = 0;
+  const client = { wire: { identify() {}, listSessions: () => ({ id: ++requests }) }, call: answer };
+  f.store.clients.set(id, client);
+  return { link, client, host, requests: () => requests };
+}
+
+test('a cold start repeats a failed list read on the connected link without user input', async () => {
+  const f = storeFixture();
+  const h = listHost(f, 'one', async request => { if (request.id === 1) throw new Error('invalid_message'); });
+  h.link.callbacks.onConnected(h.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 2);
+  assert.deepEqual(f.store.failedListHosts, []);
+  assert.equal(f.store.hosts[0].signal, 'connected');
+  h.link.callbacks.onState('reconnecting');
+  h.link.callbacks.onConnected(h.host, true, 'phone');
+  assert.equal(h.requests(), 2);
+});
+
+test('a persistent list failure belongs to its host and clears on foreground recovery', async () => {
+  const f = storeFixture();
+  let unavailable = true;
+  const a = listHost(f, 'one', async () => { if (unavailable) throw new Error('unavailable'); });
+  const b = listHost(f, 'two', async () => {});
+  a.link.callbacks.onConnected(a.host, false, 'phone');
+  b.link.callbacks.onConnected(b.host, false, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.store.failedListHosts, ['one']);
+  assert.equal(a.requests(), 2);
+  unavailable = false;
+  f.store.setForeground(false);
+  f.store.setForeground(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.store.failedListHosts, []);
+  assert.equal(a.requests(), 3);
+  assert.equal(b.requests(), 1);
+});
+
+test('a list lost while offline is fetched on resume and stale failures cannot undo a newer read', async () => {
+  const f = storeFixture();
+  const first = gate();
+  const late = gate();
+  const h = listHost(f, 'one', async request => {
+    if (request.id === 1) return first.promise;
+    if (request.id === 3) return late.promise;
+  });
+  h.link.callbacks.onConnected(h.host, false, 'phone');
+  h.link.callbacks.onState('reconnecting');
+  first.reject(new Error('offline'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 1);
+  h.link.callbacks.onConnected(h.host, true, 'phone');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.requests(), 2);
+  const pending = f.store.loadHostList('one', h.client);
+  await f.store.loadHostList('one', h.client);
+  late.reject(new Error('host_restarted'));
+  await pending;
+  assert.equal(h.requests(), 4);
+  assert.deepEqual(f.store.failedListHosts, []);
+});
+
+test('host region adoption notifies the current connection after completion and ignores a replaced link', async () => {
+  const f = storeFixture();
+  const link = f.store.newLink('host');
+  f.store.connections.set('host', link);
+  f.store.savedHosts.set('host', { relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } });
+  const first = gate();
+  f.regions.adoptHostRegions = async () => first.promise;
+  link.callbacks.onReceive(JSON.stringify({ type: 'relay.regions' }));
+  assert.equal(link.regionChanges, undefined);
+  first.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(link.regionChanges, 1);
+  const late = gate();
+  f.regions.adoptHostRegions = async () => late.promise;
+  link.callbacks.onReceive(JSON.stringify({ type: 'relay.regions' }));
+  const replacement = f.store.newLink('host');
+  f.store.connections.set('host', replacement);
+  late.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(link.regionChanges, 1);
+  assert.equal(replacement.regionChanges, undefined);
+});
+
+test('relay drain records its origin and notifies only the live host instance', () => {
+  const f = storeFixture();
+  const link = f.store.newLink('host');
+  f.store.connections.set('host', link);
+  const origins = [];
+  f.regions.noteDrain = origin => origins.push(origin);
+  link.options.onRelayDrain(kit.RELAY_URL);
+  assert.deepEqual(link.drained, [kit.RELAY_URL]);
+  const replacement = f.store.newLink('host');
+  f.store.connections.set('host', replacement);
+  link.options.onRelayDrain('https://hk.relay.kettu.sh');
+  assert.deepEqual(origins, [kit.RELAY_URL, 'https://hk.relay.kettu.sh']);
+  assert.deepEqual(link.drained, [kit.RELAY_URL]);
+  assert.equal(replacement.drained, undefined);
+});
+
+test('computer UI uses connection states, reasons and account recovery controls', () => {
+  const method = read('pages/HostsView.ets').split('  private connectionLabel')[1].split('\n  build()')[0];
+  const Factory = new Function('sessionStrings', stripTypeScriptTypes(`class View { connectionLabel${method} }`) + '\nreturn View;');
+  const View = Factory(() => ({ connecting: 'connecting', reconnecting: 'reconnecting', otherAccount: 'other-account' }));
+  const view = new View();
+  view.strings = { language: 'en', connStatusUnreachable: 'unreachable', connectionOffline: 'offline' };
+  assert.equal(view.connectionLabel({ connection: 'offline', signal: 'reconnecting' }), 'reconnecting');
+  assert.equal(view.connectionLabel({ connection: 'offline', signal: 'unreachable' }), 'unreachable');
+  assert.equal(view.connectionLabel({ connection: 'offline', connectionReason: 'other_account' }), 'other-account');
+  assert.match(read('pages/Index.ets'), /@Watch\('syncHostAccount'\)/);
+  assert.match(read('pages/PairingSheet.ets'), /pairing\.matched === true/);
+  assert.match(read('components/AccountComputersSection.ets'), /devices\.status === 'unavailable'/);
+  assert.match(read('components/AccountComputersSection.ets'), /Button\(this\.strings\.acctConnect\)/);
+});
