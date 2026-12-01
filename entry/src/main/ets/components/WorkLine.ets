@@ -30,6 +30,7 @@ function iconFor(entry: ThreadEntry): string {
 @Component
 export struct WorkLine {
   @Prop keyId: string = '';
+  @Prop anchorId: string = '';
   @Prop @Watch('trackActivity') entries: ThreadEntry[] = [];
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
@@ -228,7 +229,7 @@ export struct WorkLine {
                   Column() { this.StepLabel(item.item, false); }.layoutWeight(1);
                 }.width('100%').onClick((): void => this.onToggle(item.item.id));
                 if (this.expandedKeys.includes(item.item.id)) this.Detail(item.item);
-              }.width('100%');
+              }.id(`${this.anchorId}:${encodeURIComponent(item.item.id)}`).width('100%');
             }).key((entry: ThreadEntry): string => entry.id);
           }.border({ width: { left: 1.5 }, color: this.palette.threadRail }).padding({ left: 10 }).margin({ left: 20 });
         }
@@ -237,6 +238,6 @@ export struct WorkLine {
           .fontColor(this.palette.threadMuted).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%').padding({ left: 20 });
       }
-    }.alignItems(HorizontalAlign.Start).width('100%');
+    }.id(this.anchorId).alignItems(HorizontalAlign.Start).width('100%');
   }
 }

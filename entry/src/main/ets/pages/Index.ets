@@ -40,9 +40,11 @@ import { PairingSheet } from './PairingSheet';
 import { SessionDetailPage } from './SessionDetailPage';
 import { SettingsPage, YouSubPage } from './SettingsPage';
 import { UsageTabView } from './UsageTabView';
+import { GlobalSearchPage } from './GlobalSearchPage';
+import { SearchMarketplace } from './SearchMarketplace';
 import { WelcomeView } from './WelcomeView';
 
-type OverlayRoute = 'none' | 'session' | 'hosts' | 'settings' | 'create' | 'overview';
+type OverlayRoute = 'none' | 'session' | 'hosts' | 'settings' | 'create' | 'overview' | 'search' | 'market';
 
 interface DockTab {
   index: number;
@@ -88,6 +90,8 @@ struct Index {
   @State usageRefresh: number = 0;
   @State usageBusy: boolean = false;
   @State overlayRoute: OverlayRoute = 'none';
+  @State searchEntryId: string = '';
+  @State marketHost: string = '';
   // Session detail reached from the Overview returns there instead of the home shell.
   @State returnToOverview: boolean = false;
   @State viewportWidth: number = 390;
@@ -148,8 +152,8 @@ struct Index {
       this.settingsSubPage = 'none';
       return true;
     }
-    if (this.store.searchActive && this.overlayRoute === 'none') {
-      this.closeSearch();
+    if (this.overlayRoute === 'market') {
+      this.overlayRoute = 'search';
       return true;
     }
     if (this.overlayRoute === 'session' && this.returnToOverview) {
@@ -181,11 +185,6 @@ struct Index {
     } else if (delta > 2) {
       this.setDockExpanded(false);
     }
-  }
-
-  private closeSearch(): void {
-    this.store.searchActive = false;
-    this.store.searchQuery = '';
   }
 
   private openSettings(): void {
@@ -268,12 +267,32 @@ struct Index {
           .width('100%')
           .height('100%')
           .backgroundColor(this.palette().app);
+      } else if (this.overlayRoute === 'search') {
+        GlobalSearchPage({
+          store: this.store, palette: this.palette(), strings: this.strings(), dark: this.isDark(),
+          onCancel: () => { this.overlayRoute = 'none'; },
+          onSession: (id: string, entryId: string) => {
+            this.searchEntryId = entryId;
+            void this.store.openSession(id);
+            this.overlayRoute = this.isSplitLayout() ? 'none' : 'session';
+          },
+          onCreate: () => {
+            if (this.store.hosts.length > 0) this.overlayRoute = 'create';
+            else { this.overlayRoute = 'none'; this.store.openPairingSheet(); }
+          },
+          onMarket: (hostId: string) => { this.marketHost = hostId; this.overlayRoute = 'market'; },
+          onSettings: (sub: YouSubPage) => { this.settingsSubPage = sub; this.overlayRoute = 'settings'; },
+        });
+      } else if (this.overlayRoute === 'market') {
+        SearchMarketplace({ store: this.store, palette: this.palette(), strings: this.strings(),
+          hostId: this.marketHost, onBack: () => { this.overlayRoute = 'search'; } });
       } else if (this.overlayRoute === 'create') {
         NewSessionPage({
           hosts: this.store.hosts, store: this.store, palette: this.palette(), strings: this.strings(),
           isDark: this.isDark(), topInset: this.topInset,
           onBack: () => { this.overlayRoute = 'none'; },
           onCreated: (id: string) => {
+            this.searchEntryId = '';
             this.store.openSession(id);
             this.overlayRoute = this.isSplitLayout() ? 'none' : 'session';
           },
@@ -298,6 +317,7 @@ struct Index {
             this.overlayRoute = 'none';
           },
           onOpenSession: (sessionId: string) => {
+            this.searchEntryId = '';
             void this.store.openSession(sessionId);
             if (this.isSplitLayout()) {
               this.overlayRoute = 'none';
@@ -328,6 +348,7 @@ struct Index {
         SessionDetailPage({
           store: this.store,
           sessionId: this.store.activeSessionId,
+          searchEntryId: this.searchEntryId,
           palette: this.palette(),
           strings: this.strings(),
           showBackButton: true,
@@ -357,6 +378,7 @@ struct Index {
               SessionDetailPage({
                 store: this.store,
                 sessionId: this.store.activeSessionId,
+                searchEntryId: this.searchEntryId,
                 palette: this.palette(),
                 strings: this.strings(),
                 showBackButton: false,
@@ -446,9 +468,6 @@ struct Index {
         } else {
           this.TopBar();
         }
-        if (this.store.searchActive) {
-          this.SearchField();
-        }
         Stack({ alignContent: Alignment.Top }) {
           HdsTabs({ barPosition: BarPosition.End, index: this.currentTab, controller: this.tabsController }) {
             TabContent() {
@@ -459,6 +478,7 @@ struct Index {
                 isDark: this.isDark(),
                 bottomSpace: this.dockSpace(),
                 onSelectSession: (sessionId: string) => {
+                  this.searchEntryId = '';
                   this.store.openSession(sessionId);
                   if (!this.isSplitLayout()) {
                     this.overlayRoute = 'session';
@@ -646,8 +666,7 @@ struct Index {
       }.width(42).height(42).backgroundColor(Color.Transparent)
         .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.usageGlass()).border({ width: 0.5, color: this.palette().line })
         .accessibilityText(this.strings().navSearch).onClick(() => {
-          this.currentTab = 0;
-          this.store.searchActive = true;
+          this.overlayRoute = 'search';
         });
     }.width('100%').height(52).padding({ left: 16, right: 16 });
   }
@@ -683,7 +702,7 @@ struct Index {
       }.width(42).height(42).borderRadius(21)
       .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, this.artifactGlass()).border({ width: 0.5, color: this.palette().line })
       .accessibilityText(this.strings().navSearch).onClick(() => {
-        if (this.store.searchActive) this.closeSearch(); else this.store.searchActive = true;
+        this.overlayRoute = 'search';
       });
     }.width('100%').height(56).padding({ left: 16, right: 16 });
   }
@@ -728,11 +747,7 @@ struct Index {
                 icon: $r('sys.symbol.magnifyingglass'),
                 label: this.strings().navSearch,
                 action: () => {
-                  if (this.store.searchActive) {
-                    this.closeSearch();
-                  } else {
-                    this.store.searchActive = true;
-                  }
+                  this.overlayRoute = 'search';
                 },
               },
             }],
@@ -744,40 +759,6 @@ struct Index {
           originalStyle: { contentStyle: { subIconStyle: { textColor: this.palette().ink } } },
         },
       });
-  }
-
-  @Builder
-  private SearchField() {
-    Row({ space: 10 }) {
-      Row({ space: 8 }) {
-        KettuIcon({ icon: 'search', iconSize: 16, tint: this.palette().ink3 });
-        TextInput({ placeholder: this.currentTab === 2 ? (this.strings().language === 'zh-CN' ? '搜索产物标题' : 'Search artifact titles') : this.strings().searchPlaceholder, text: this.store.searchQuery })
-          .layoutWeight(1)
-          .height(38)
-          .fontSize(15)
-          .fontColor(this.palette().ink)
-          .placeholderColor(this.palette().faint)
-          .backgroundColor(Color.Transparent)
-          .padding(0)
-          .defaultFocus(true)
-          .onChange((val: string) => {
-            this.store.searchQuery = val;
-          });
-      }
-      .layoutWeight(1)
-      .padding({ left: 12, right: 12 })
-      .borderRadius(12)
-      .backgroundColor(this.palette().subtle);
-      Text(this.strings().back === '返回' ? '取消' : 'Cancel')
-        .fontSize(15)
-        .fontColor(this.palette().control)
-        .onClick(() => {
-          this.closeSearch();
-        });
-    }
-    .width('100%')
-    .padding({ left: 16, right: 16, bottom: 8 })
-    .backgroundColor(this.palette().app);
   }
 
   @Builder

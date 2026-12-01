@@ -374,7 +374,7 @@ export struct HomeSessionsTab {
   }
 
   private groupItems(kind: string): SessionSummary[] {
-    const inbox = groupInboxSessions(this.store.sessions, this.store.selectedHostId, this.store.searchQuery);
+    const inbox = groupInboxSessions(this.store.sessions, this.store.selectedHostId, '');
     return kind === 'needs' ? inbox.needsYou : kind === 'running' ? inbox.running : inbox.recent;
   }
 

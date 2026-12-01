@@ -12,6 +12,8 @@ import { QuestionCard } from './QuestionCard';
 @Component
 export struct ThreadEntryView {
   @Prop row: ConversationRow;
+  @Prop anchorId: string = '';
+  @Prop @Watch('revealSearchHit') searchTarget: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
   @Prop textSizeIndex: number = 2;
@@ -20,6 +22,12 @@ export struct ThreadEntryView {
   @State canExpand: boolean = false;
   onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
+
+  aboutToAppear(): void { this.revealSearchHit(); }
+
+  revealSearchHit(): void {
+    if (this.searchTarget) this.expanded = true;
+  }
 
   @Builder
   private Images() {
@@ -119,6 +127,6 @@ export struct ThreadEntryView {
           .backgroundColor(this.row.entries[0].severity === 'error' ? this.palette.dangerTint : this.palette.subtle)
           .border({ width: this.row.entries[0].kind === 'unsupported' ? 0.5 : 0, style: BorderStyle.Dashed, color: this.palette.lineStrong });
       }
-    }.width('100%').alignItems(HorizontalAlign.Start);
+    }.id(this.anchorId).width('100%').alignItems(HorizontalAlign.Start);
   }
 }
