@@ -22,6 +22,27 @@ export interface LiveAgent {
   name: string;
 }
 
+export interface SearchHit {
+  sessionId: string;
+  entryId: string;
+  pos: number;
+  snippet: string;
+  matches: number;
+}
+
+export interface ConversationSearch {
+  hits: SearchHit[];
+  indexing: boolean;
+}
+
+export interface SearchRoutine {
+  id: string;
+  hostId: string;
+  name: string;
+  prompt: string;
+  enabled: boolean;
+}
+
 export interface LiveSessionAck {
   requestId: number;
   method: string;
@@ -75,6 +96,8 @@ export interface LiveSessionUpdate {
   summary?: SessionSummary;
   thread?: SessionThread;
   agents?: LiveAgent[];
+  conversationSearch?: ConversationSearch;
+  routines?: SearchRoutine[];
   // A project registered on the host, from projects.list.
   projects?: LiveProject[];
   // The id and config of the session sessions.prepare opened, as New session's menus show them.
@@ -470,6 +493,13 @@ export class LiveSessions {
   // Summary/removal events are sent by the host connection without a separate subscribe RPC.
   listSessions(): LiveSessionRequest { return this.request('sessions.list'); }
 
+  searchConversations(query: string): LiveSessionRequest {
+    if (typeof query !== 'string' || query.length === 0 || query.length > 200) throw new Error('Invalid search query');
+    return this.request('sessions.search', { query });
+  }
+
+  listRoutines(): LiveSessionRequest { return this.request('routines.list'); }
+
   hostInfo(): LiveSessionRequest { return this.request('host.info'); }
   sharingStatus(): LiveSessionRequest { return this.request('sharing.status'); }
 
@@ -737,6 +767,37 @@ export class LiveSessions {
 
   private response(pending: PendingRequest, result: unknown): LiveSessionUpdate {
     const request = pending.request;
+    if (request.method === 'sessions.search') {
+      const raw = object(result);
+      if (raw.indexing !== undefined && raw.indexing !== null) {
+        const progress = object(raw.indexing);
+        sequence(progress.done);
+        sequence(progress.total);
+      }
+      const hits = array(raw.hits).map((value: unknown): SearchHit => {
+        const hit = object(value);
+        if (typeof hit.snippet !== 'string') throw new Error('Invalid search snippet');
+        // Hosts before match counts still return one matching message per hit.
+        const matches = hit.matches === undefined ? 1 : sequence(hit.matches);
+        if (matches === 0) throw new Error('Invalid search match count');
+        return { sessionId: this.hostId + '/' + identifier(hit.sessionId), entryId: identifier(hit.entryId),
+          pos: sequence(hit.pos), snippet: hit.snippet, matches };
+      });
+      return { conversationSearch: { hits, indexing: raw.indexing !== undefined && raw.indexing !== null } };
+    }
+    if (request.method === 'routines.list') {
+      const raw = object(result);
+      if (raw.problem !== null) throw new Error('Routines unavailable: ' + identifier(object(raw.problem).reason));
+      const routines = array(raw.routines).map((value: unknown): SearchRoutine => {
+        const routine = object(value);
+        if (typeof routine.name !== 'string' || typeof routine.prompt !== 'string' || typeof routine.enabled !== 'boolean') {
+          throw new Error('Invalid search routine');
+        }
+        return { id: identifier(routine.id), hostId: this.hostId, name: routine.name,
+          prompt: routine.prompt, enabled: routine.enabled };
+      });
+      return { routines };
+    }
     if (request.method === 'host.info') return { publishes: object(result).sharing === true };
     if (request.method === 'sharing.status') return { publishedMarks: publishedMarks(result) };
     if (request.method === 'artifacts.list') {

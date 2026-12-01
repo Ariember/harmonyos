@@ -60,10 +60,9 @@ export struct ArtifactsTabView {
   }
   private recent(a: ArtifactSummary): number { return Math.max(a.updatedAt, this.opened[this.artifactKey(a)] ?? 0); }
   private groupedItems(): Group[] {
-    const query = this.store.searchQuery.trim().toLocaleLowerCase();
     const items = this.scope().filter(a => (this.kind === 'all' || this.kind === a.kind) &&
       (!this.agents.length || this.agents.includes(this.agent(a))) &&
-      (!this.projects.length || this.projects.includes(this.project(a))) && a.title.toLocaleLowerCase().includes(query));
+      (!this.projects.length || this.projects.includes(this.project(a))));
     items.sort((a, b) => this.sortOrder === 'name' ? a.title.localeCompare(b.title) :
       this.sortOrder === 'updated' ? b.updatedAt - a.updatedAt : this.recent(b) - this.recent(a));
     const groups: Group[] = [];
@@ -91,7 +90,7 @@ export struct ArtifactsTabView {
   }
   private filterMenu(): MenuElement[] {
     const items: MenuElement[] = [{ value: this.word('清除筛选', 'Clear filters'), action: () => {
-      this.agents = []; this.projects = []; this.kind = 'all'; this.store.searchQuery = '';
+      this.agents = []; this.projects = []; this.kind = 'all';
     } }];
     const scope = this.scope();
     Array.from(new Set(scope.map(a => this.agent(a)))).filter(id => !!id).forEach((id: string) => {

@@ -61,6 +61,97 @@ const attachment = (changes = {}) => ({
   thumb: 'data:image/png;base64,YWJj', ...changes,
 });
 const attachmentRef = record => ({ type: 'ref', ref: { kind: 'attachment', attachment: record } });
+
+const searchHit = (changes = {}) => ({
+  sessionId: 'session-1', entryId: 'entry-1', pos: 0, role: 'agent', snippet: 'Matching text', matches: 3,
+  ...changes,
+});
+
+test('search requests preserve the desktop query and enforce its length contract', () => {
+  const wire = new LiveSessions('host-1', 'Desktop');
+  assert.deepEqual(wire.searchConversations(' hello\n'), {
+    type: 'request', id: 1, method: 'sessions.search', params: { query: ' hello\n' },
+  });
+  assert.deepEqual(wire.listRoutines(), { type: 'request', id: 2, method: 'routines.list', params: {} });
+  for (const query of ['a', ' ', 'a'.repeat(200)]) assert.equal(wire.searchConversations(query).params.query, query);
+  for (const query of ['', 'a'.repeat(201), null, 42]) assert.throws(() => wire.searchConversations(query), /query/);
+});
+
+test('conversation search qualifies every session id and retains jump targets and indexing', () => {
+  for (const hostId of ['host-1', 'host-2']) {
+    const wire = new LiveSessions(hostId, 'Desktop');
+    for (const indexing of [undefined, null, { done: 1, total: 4 }]) {
+      const hit = searchHit();
+      const update = response(wire, wire.searchConversations('text'), { hits: [hit], indexing });
+      assert.deepEqual(update.conversationSearch, {
+        hits: [{ sessionId: hostId + '/session-1', entryId: 'entry-1', pos: 0, snippet: 'Matching text', matches: 3 }],
+        indexing: indexing != null,
+      });
+      assert.equal(update.sessions, undefined);
+      assert.equal(hit.sessionId, 'session-1');
+    }
+    const older = response(wire, wire.searchConversations('text'), {
+      hits: [searchHit({ sessionId: hostId + '/nested', pos: 27, matches: undefined })],
+    });
+    assert.equal(older.conversationSearch.hits[0].sessionId, hostId + '/' + hostId + '/nested');
+    assert.equal(older.conversationSearch.hits[0].matches, 1);
+    assert.equal(older.conversationSearch.hits[0].pos, 27);
+    assert.deepEqual(response(wire, wire.searchConversations('none'), { hits: [] }).conversationSearch,
+      { hits: [], indexing: false });
+  }
+});
+
+test('conversation search rejects malformed hits and indexing without returning partial results', () => {
+  const wire = new LiveSessions('host', 'Desktop');
+  const invalidHits = [null, [], searchHit({ sessionId: '' }), searchHit({ sessionId: 1 }),
+    searchHit({ entryId: undefined }), searchHit({ entryId: '' }), searchHit({ snippet: null }),
+    ...[undefined, null, -1, 0.5, '1', Infinity, Number.MAX_SAFE_INTEGER + 1].map(pos => searchHit({ pos })),
+    ...[null, 0, -1, 0.5, '1', Infinity, Number.MAX_SAFE_INTEGER + 1].map(matches => searchHit({ matches }))];
+  const invalidResults = [null, [], {}, { hits: {} },
+    ...invalidHits.map(hit => ({ hits: [searchHit(), hit] })),
+    ...[false, true, [], {}, { done: -1, total: 2 }, { done: 1, total: '2' }, { done: 1, total: 0.5 }]
+      .map(indexing => ({ hits: [], indexing }))];
+  for (const result of invalidResults) {
+    const request = wire.searchConversations('text');
+    const update = response(wire, request, result);
+    assert.equal(update.error?.code, 'invalid_message');
+    assert.equal(update.error?.requestId, request.id);
+    assert.equal(update.conversationSearch, undefined);
+    assert.equal(update.ack, undefined);
+  }
+});
+
+test('routine search reads the desktop list envelope and binds routines to the responding host', () => {
+  const wire = new LiveSessions('host', 'Desktop');
+  const routine = { id: 'r-0123456789ab', hostId: 'untrusted', name: 'Daily', prompt: ' Check\nthis ', enabled: true };
+  const update = response(wire, wire.listRoutines(), {
+    routines: [routine, { ...routine, id: 'r-0123456789ac', enabled: false }], problem: null,
+  });
+  assert.deepEqual(update.routines, [
+    { ...routine, hostId: 'host' }, { ...routine, id: 'r-0123456789ac', hostId: 'host', enabled: false },
+  ]);
+  assert.deepEqual(response(wire, wire.listRoutines(), { routines: [], problem: null }).routines, []);
+});
+
+test('routine search rejects malformed records and propagates routine file problems', () => {
+  const wire = new LiveSessions('host', 'Desktop');
+  const routine = { id: 'r-0123456789ab', name: 'Daily', prompt: 'Check', enabled: true };
+  const invalid = [null, [], {}, { routines: [] }, { routines: {}, problem: null },
+    ...[null, { ...routine, id: '' }, { ...routine, name: 1 }, { ...routine, prompt: null },
+      { ...routine, enabled: undefined }, { ...routine, enabled: 'false' }]
+      .map(row => ({ routines: [routine, row], problem: null }))];
+  for (const result of invalid) {
+    const update = response(wire, wire.listRoutines(), result);
+    assert.equal(update.error?.code, 'invalid_message');
+    assert.equal(update.routines, undefined);
+  }
+  for (const reason of ['corrupt', 'newer']) {
+    const update = response(wire, wire.listRoutines(), { routines: [], problem: { reason, backup: null } });
+    assert.match(update.error.message, new RegExp(reason));
+    assert.equal(update.routines, undefined);
+  }
+});
+
 function open(client, entries = [], extra = {}) {
   const requests = client.openSession('session-1');
   assert.deepEqual(requests.map((request) => request.method), ['sessions.watch', 'sessions.open']);

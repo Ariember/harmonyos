@@ -65,6 +65,97 @@ function setup(t, status = 'ready', entries = [], saved = new Map()) {
   return fixture;
 }
 
+function connectSearchHost(t, fixture, hostId, reply) {
+  const client = new HostSessions(hostId, 'Desktop', async raw => {
+    const request = JSON.parse(raw);
+    fixture.calls.push({ ...request, hostId });
+    const message = await reply(request);
+    client.receive({ ...message, id: request.id });
+  }, update => fixture.store.receiveUpdate(hostId, update));
+  fixture.store.clients.set(hostId, client);
+  t.after(() => client.close());
+  return client;
+}
+
+test('store search returns host-qualified jump targets and routines through real host calls', async t => {
+  const f = setup(t);
+  f.store.hosts.push({ id: 'other', connection: 'direct', signal: 'connected' });
+  const sessions = f.store.sessions;
+  for (const hostId of ['host', 'other']) {
+    connectSearchHost(t, f, hostId, request => ({ type: 'response', result: request.method === 'sessions.search'
+      ? { hits: [{ sessionId: 'session', entryId: 'message', pos: 12, snippet: 'Found', matches: 2 }], indexing: { done: 0, total: 1 } }
+      : { routines: [{ id: 'routine', name: 'Daily', prompt: 'Check', enabled: false }], problem: null } }));
+    const result = await f.store.searchConversations(hostId, ' Found ');
+    assert.deepEqual(result, { hits: [{ sessionId: hostId + '/session', entryId: 'message', pos: 12,
+      snippet: 'Found', matches: 2 }], indexing: true });
+    assert.deepEqual(await f.store.searchRoutines(hostId), [
+      { id: 'routine', hostId, name: 'Daily', prompt: 'Check', enabled: false },
+    ]);
+  }
+  assert.equal(f.store.findSession('host/session').id, 'host/session');
+  assert.equal(f.store.sessions, sessions);
+  assert.deepEqual(f.calls.map(({ hostId, method, params }) => ({ hostId, method, params })), [
+    { hostId: 'host', method: 'sessions.search', params: { query: ' Found ' } },
+    { hostId: 'host', method: 'routines.list', params: {} },
+    { hostId: 'other', method: 'sessions.search', params: { query: ' Found ' } },
+    { hostId: 'other', method: 'routines.list', params: {} },
+  ]);
+  assert.equal('searchQuery' in f.store, false);
+  assert.equal('searchActive' in f.store, false);
+});
+
+test('store search rejects unknown and offline hosts before sending requests', async t => {
+  const f = setup(t);
+  for (const signal of ['offline', 'connecting', 'reconnecting', 'unreachable']) {
+    f.store.hosts[0].signal = signal;
+    for (const hostId of ['host', 'missing']) {
+      await assert.rejects(f.store.searchConversations(hostId, 'text'), /offline/);
+      await assert.rejects(f.store.searchRoutines(hostId), /offline/);
+    }
+  }
+  f.store.hosts[0].signal = 'connected';
+  f.store.clients.clear();
+  await assert.rejects(f.store.searchConversations('host', 'text'), /offline/);
+  await assert.rejects(f.store.searchRoutines('host'), /offline/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('store search propagates old-host errors, invalid responses and transport failures', async t => {
+  const f = setup(t);
+  let reply;
+  connectSearchHost(t, f, 'host', () => reply());
+  const calls = [() => f.store.searchConversations('host', 'text'), () => f.store.searchRoutines('host')];
+  for (const code of ['unknown_method', 'internal']) {
+    reply = () => ({ type: 'error', error: { code, message: 'Host request failed' } });
+    for (const call of calls) await assert.rejects(call, error => error.code === code);
+  }
+  for (const result of [null, {}, { hits: [{}], routines: [{}], problem: null }]) {
+    reply = () => ({ type: 'response', result });
+    for (const call of calls) await assert.rejects(call, error => error.code === 'invalid_message');
+  }
+  reply = () => ({ type: 'response', result: { routines: [], problem: { reason: 'corrupt', backup: null } } });
+  await assert.rejects(calls[1], /corrupt/);
+  const transportError = new Error('Transport lost');
+  reply = () => { throw transportError; };
+  for (const call of calls) await assert.rejects(call, error => error === transportError);
+});
+
+test('concurrent store searches retain their own responses and reject on disconnect', async t => {
+  const f = setup(t);
+  const replies = [];
+  const client = connectSearchHost(t, f, 'host', () => new Promise(resolve => replies.push(resolve)));
+  const first = f.store.searchConversations('host', 'first');
+  const second = f.store.searchConversations('host', 'second');
+  replies[1]({ type: 'response', result: { hits: [], indexing: { done: 1, total: 2 } } });
+  assert.deepEqual(await second, { hits: [], indexing: true });
+  replies[0]({ type: 'response', result: { hits: [] } });
+  assert.deepEqual(await first, { hits: [], indexing: false });
+  const pending = [f.store.searchConversations('host', 'pending'), f.store.searchRoutines('host')];
+  const rejected = pending.map(call => assert.rejects(call, /offline/));
+  client.close();
+  await Promise.all(rejected);
+});
+
 test('a closed session with history accepts a new prompt and keeps the previous reply', async t => {
   const f = setup(t, 'closed', [{ id: 'previous', kind: 'agent', markdown: 'Earlier reply' }]);
   f.store.setDraft(f.id, 'Continue');

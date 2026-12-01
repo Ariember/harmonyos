@@ -22,37 +22,145 @@ export struct SessionDetailPage {
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
+  @Prop @Watch('searchChanged') searchEntryId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
   @Prop showBackButton: boolean = true;
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
   @State followReplies: boolean = true;
+  @State searching: boolean = false;
+  @State searchRowId: string = '';
   @State expandedKeys: string[] = [];
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
   private scroller: Scroller = new Scroller();
   private scrollTimer: number = -1;
-  private anchorHeight: number = 0;
-  private anchorOffset: number = 0;
+  private searchTimer: number = -1;
+  private scrollGeneration: number = 0;
+  private searchDeadline: number = 0;
+  private searchPages: number = 0;
+  private searchBefore: number = Number.POSITIVE_INFINITY;
   private contentHeight: number = 0;
   onBack: () => void = () => {};
 
+  aboutToAppear(): void { this.resetScroll(); }
+
   resetScroll(): void {
-    this.followReplies = true;
     this.expandedKeys = [];
-    this.anchorHeight = 0;
-    this.toBottom();
+    this.searchChanged();
+    if (this.searchEntryId.length === 0) {
+      this.followReplies = true;
+      this.toBottom();
+    }
   }
 
-  aboutToDisappear(): void { clearTimeout(this.scrollTimer); }
+  aboutToDisappear(): void { this.cancelSearch(); }
+
+  private cancelSearch(): void {
+    clearTimeout(this.searchTimer);
+    clearTimeout(this.scrollTimer);
+    this.scrollGeneration++;
+    this.searching = false;
+    this.searchRowId = '';
+  }
+
+  searchChanged(): void {
+    this.cancelSearch();
+    if (this.searchEntryId.length === 0) return;
+    this.followReplies = false;
+    this.searching = true;
+    this.searchPages = 0;
+    this.searchBefore = Number.POSITIVE_INFINITY;
+    this.searchDeadline = Date.now() + 30000;
+    this.scheduleSearch();
+  }
+
+  private scheduleSearch(): void {
+    const generation = this.scrollGeneration;
+    this.searchTimer = setTimeout((): void => this.seekSearchEntry(generation), 100);
+  }
+
+  private seekSearchEntry(generation: number): void {
+    if (generation !== this.scrollGeneration) return;
+    if (Date.now() >= this.searchDeadline || this.store.activeSessionId !== this.sessionId) {
+      this.cancelSearch();
+      return;
+    }
+    const host = this.store.activeHost;
+    const offline = host === undefined || (host.signal === undefined ? host.connection === 'offline' : host.signal === 'offline');
+    const useCache = offline || this.store.threadError === this.sessionId;
+    // Opening a live session replaces cached pages with its latest snapshot.
+    if (!this.store.isLive(this.sessionId) && !useCache) {
+      this.searchRowId = '';
+      this.scheduleSearch();
+      return;
+    }
+    const row = this.store.conversation.find((item: ConversationRow): boolean =>
+      item.entries.some((entry): boolean => entry.id === this.searchEntryId));
+    if (this.store.activeThread.sessionId === this.sessionId && row !== undefined) {
+      if (this.searchRowId !== row.id) {
+        this.searchRowId = row.id;
+        if (row.work) {
+          this.expandedKeys = Array.from(new Set(this.expandedKeys.concat([row.id, this.searchEntryId])));
+        }
+        // Expansion and newly prepended rows must be laid out before measuring.
+        this.scheduleSearch();
+        return;
+      }
+      const context = this.getUIContext();
+      const components = context.getComponentUtils();
+      const anchor = `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`;
+      const target = components.getRectangleById(row.work && row.entries.length > 1 ?
+        `${anchor}:${encodeURIComponent(this.searchEntryId)}` : anchor);
+      const viewport = components.getRectangleById(`transcript:${encodeURIComponent(this.sessionId)}`);
+      if (target.size.height > 0 && viewport.size.height > 0) {
+        const offset = this.scroller.currentOffset().yOffset + context.px2vp(target.windowOffset.y - viewport.windowOffset.y);
+        this.scroller.scrollTo({ xOffset: 0, yOffset: Math.max(0, offset - 16) });
+        this.cancelSearch();
+        this.followReplies = false;
+        return;
+      }
+    } else if (useCache) {
+      this.cancelSearch();
+      return;
+    } else if (!this.store.pageLoading) {
+      const before = this.store.activeThread.older;
+      // A finite page budget also bounds hosts that keep returning empty pages.
+      if (before === undefined || before >= this.searchBefore || this.searchPages >= 20 ||
+        this.store.activeThread.entries.some((entry): boolean => entry.id === this.searchEntryId)) {
+        this.cancelSearch();
+        return;
+      }
+      this.searchBefore = before;
+      this.searchPages++;
+      void this.store.loadOlder(this.sessionId).catch((): void => {
+        if (generation === this.scrollGeneration) this.cancelSearch();
+      });
+    }
+    this.scheduleSearch();
+  }
 
   private toBottom(): void {
     clearTimeout(this.scrollTimer);
-    this.scrollTimer = setTimeout((): void => this.scroller.scrollEdge(Edge.Bottom), 16);
+    const generation = this.scrollGeneration;
+    this.scrollTimer = setTimeout((): void => {
+      if (generation === this.scrollGeneration && this.followReplies && !this.searching) this.scroller.scrollEdge(Edge.Bottom);
+    }, 16);
+  }
+
+  private didScroll(y: number, state: ScrollState): void {
+    if (this.searching) return;
+    if (state !== ScrollState.Idle) {
+      this.cancelSearch();
+      this.followReplies = this.scroller.isAtEnd();
+    } else if (y < 0) {
+      this.followReplies = false;
+    }
   }
 
   private toggle(id: string): void {
+    this.cancelSearch();
     this.followReplies = false;
     this.expandedKeys = this.expandedKeys.includes(id) ? this.expandedKeys.filter((key: string): boolean => key !== id)
       : this.expandedKeys.concat([id]);
@@ -89,21 +197,19 @@ export struct SessionDetailPage {
 
   private async older(): Promise<void> {
     if (this.store.pageLoading || !this.store.isLive(this.sessionId)) return;
+    this.cancelSearch();
+    const generation = this.scrollGeneration;
     const sessionId = this.sessionId;
     const first = this.store.activeThread.entries[0]?.id;
     this.followReplies = false;
-    this.anchorHeight = this.contentHeight;
-    this.anchorOffset = this.scroller.currentOffset().yOffset;
+    const anchorHeight = this.contentHeight;
+    const anchorOffset = this.scroller.currentOffset().yOffset;
     await this.store.loadOlder(this.sessionId);
-    if (sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) {
-      this.anchorHeight = 0;
-      return;
-    }
+    if (generation !== this.scrollGeneration || sessionId !== this.sessionId || first === this.store.activeThread.entries[0]?.id) return;
     clearTimeout(this.scrollTimer);
     this.scrollTimer = setTimeout((): void => {
-      if (this.anchorHeight === 0) return;
-      this.scroller.scrollTo({ xOffset: 0, yOffset: this.anchorOffset + this.contentHeight - this.anchorHeight });
-      this.anchorHeight = 0;
+      if (generation !== this.scrollGeneration) return;
+      this.scroller.scrollTo({ xOffset: 0, yOffset: anchorOffset + this.contentHeight - anchorHeight });
     }, 16);
   }
 
@@ -149,12 +255,15 @@ export struct SessionDetailPage {
                 if (row.work) {
                   WorkLine({
                     keyId: row.id, entries: row.entries, times: this.store.toolTimes,
+                    anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     expandedKeys: this.expandedKeys, palette: this.palette, language: this.strings.language,
                     textSizeIndex: this.store.textSizeIndex, onToggle: (id: string): void => this.toggle(id),
                   });
                 } else {
                   ThreadEntryView({
                     row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+                    anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
+                    searchTarget: this.searchRowId === row.id,
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
                     onResolvePermission: (requestId: string, optionId: string, note?: string): Promise<void> =>
@@ -181,9 +290,11 @@ export struct SessionDetailPage {
                 this.contentHeight = Number(next.height);
                 if (this.followReplies) this.toBottom();
               });
-          }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-            .onDidScroll((_x: number, y: number): void => { if (y < 0) this.followReplies = false; })
-            .onReachEnd((): void => { this.followReplies = true; });
+          }.id(`transcript:${encodeURIComponent(this.sessionId)}`).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
+            .onTouch((event: TouchEvent): void => {
+              if (event.type === TouchType.Down) this.cancelSearch();
+            })
+            .onDidScroll((_x: number, y: number, state: ScrollState): void => this.didScroll(y, state));
           Column().width('100%').height(18)
             .linearGradient({ angle: 180, colors: [[this.palette.app, 0], ['#00' + this.palette.app.substring(1), 1]] })
             .hitTestBehavior(HitTestMode.None);
@@ -195,7 +306,7 @@ export struct SessionDetailPage {
               }.width(36).height(36).type(ButtonType.Circle).backgroundColor(this.palette.subtle)
                 .border({ width: 0.5, color: this.palette.line }).margin({ bottom: 7 })
                 .accessibilityText(sessionStrings(this.strings.language).bottom)
-                .onClick((): void => { this.followReplies = true; this.toBottom(); });
+                .onClick((): void => { this.cancelSearch(); this.followReplies = true; this.toBottom(); });
             }.height('100%').hitTestBehavior(HitTestMode.Transparent);
           }
         }.width('100%').layoutWeight(1);

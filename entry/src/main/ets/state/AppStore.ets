@@ -46,7 +46,7 @@ import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
-import type { ArtifactContent, PublishedArtifactMark, AttachmentRecord, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate } from './LiveSessions';
+import type { ArtifactContent, PublishedArtifactMark, AttachmentRecord, ConversationSearch, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate, SearchRoutine } from './LiveSessions';
 import { HostSessions } from './HostSessions';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
@@ -216,9 +216,6 @@ export class AppStore {
   }
 
   selectedHostId: string | null = null;
-  searchQuery: string = '';
-  // The search field under the top bar, opened by the search button (Android opens a Search route).
-  searchActive: boolean = false;
   // The GitHub star card on the You screen, dismissed for the rest of the run.
   starDismissed: boolean = false;
   activeSessionId: string | null = null;
@@ -338,6 +335,22 @@ export class AppStore {
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
     const update = await client.call(client.wire.request(method, params));
     return update.result as Object | null;
+  }
+
+  async searchConversations(hostId: string, query: string): Promise<ConversationSearch> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
+    const update = await client.call(client.wire.searchConversations(query));
+    if (update.conversationSearch === undefined) throw new Error('Invalid conversation search response');
+    return update.conversationSearch;
+  }
+
+  async searchRoutines(hostId: string): Promise<SearchRoutine[]> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('offline');
+    const update = await client.call(client.wire.listRoutines());
+    if (update.routines === undefined) throw new Error('Invalid routine search response');
+    return update.routines;
   }
 
   get hasWorkspace(): boolean {
