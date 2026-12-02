@@ -24,6 +24,7 @@ import {
   BotWorkspaceFileContent,
   BotWorkspaceList,
   buildHarmonyHello,
+  buildHomeGroups,
   buildPreferMessage,
   ConversationRow,
   ConversationRows,
@@ -56,6 +57,8 @@ import {
   RELAY_URL,
   SessionSummary,
   SessionThread,
+  TaskSummary,
+  TaskViewSummary,
   ToolTimes,
 } from '@kettu/kit';
 import { accountSession } from './AccountState';
@@ -88,7 +91,8 @@ import type { OptimisticReceipt } from './OptimisticSend';
 import type { DeviceCache } from './DeviceCache';
 import {
   APPEARANCE_KEY_LANGUAGE, APPEARANCE_KEY_REDUCE_MOTION, APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM,
-  APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, loadAppearancePrefs, writeAppearancePref,
+  APPEARANCE_KEY_TEXT_SIZE_INDEX, APPEARANCE_KEY_THEME, loadAppearancePrefs, loadHomeFolds,
+  writeAppearancePref, writeHomeFolds,
 } from './AppearancePrefs';
 import { TEXT_SCALE_STEPS, setTextSizePinned } from '../theme/Typography';
 import { UsageFeed } from './UsageFeed';
@@ -177,6 +181,14 @@ export class AppStore {
   sessions: SessionSummary[] = [];
   subSessions: SessionSummary[] = [];
   private readonly subIndexCache: SubIndexCache = new SubIndexCache();
+  tasks: TaskSummary[] = [];
+  taskSessions: SessionSummary[] = [];
+  taskViews: Record<string, TaskViewSummary> = {};
+  homeFolds: Record<string, boolean> = {};
+  private homeFoldOrder: string[] = [];
+  private taskViewLoadedAt: Map<string, number> = new Map();
+  private taskViewInFlight: Set<string> = new Set();
+  private taskSessionsInFlight: Set<string> = new Set();
   threads: Record<string, SessionThread> = {};
   usage: UsageState | null = null;
   usageLimits: UsageLimitsCards = { cards: [], unreported: [] };
@@ -457,6 +469,169 @@ export class AppStore {
     this.textSizeFollowsSystem = prefs.textSizeFollowsSystem;
     this.reduceMotion = prefs.reduceMotion;
     setTextSizePinned(!prefs.textSizeFollowsSystem);
+    const savedFolds = loadHomeFolds();
+    this.homeFolds = savedFolds;
+    this.homeFoldOrder = Object.keys(savedFolds);
+  }
+
+  isHomeNodeOpen(nodeId: string, defaultOpen: boolean): boolean {
+    const choice = this.homeFolds[nodeId];
+    return choice !== undefined ? choice : defaultOpen;
+  }
+
+  toggleHomeNodeFold(nodeId: string, defaultOpen: boolean): void {
+    const nextOpen = !this.isHomeNodeOpen(nodeId, defaultOpen);
+    const updatedOrder = this.homeFoldOrder.filter((k: string): boolean => k !== nodeId).concat(nodeId);
+    const trimmedOrder = updatedOrder.length > 400
+      ? updatedOrder.slice(updatedOrder.length - 400)
+      : updatedOrder;
+    const next: Record<string, boolean> = {};
+    for (let i = 0; i < trimmedOrder.length; i++) {
+      const k = trimmedOrder[i];
+      if (k === nodeId) {
+        next[k] = nextOpen;
+      } else if (this.homeFolds[k] !== undefined) {
+        next[k] = this.homeFolds[k];
+      }
+    }
+    this.homeFoldOrder = trimmedOrder;
+    this.homeFolds = next;
+    writeHomeFolds(this.homeFoldOrder, next);
+    if (nextOpen) {
+      const marker = '/task/';
+      const idx = nodeId.indexOf(marker);
+      if (idx > 0) {
+        const hostId = nodeId.substring(0, idx);
+        const taskId = nodeId.substring(idx + marker.length);
+        void this.loadTaskView(hostId, taskId);
+        void this.loadTaskSessions(hostId, taskId);
+      }
+    }
+  }
+
+  taskViewFor(hostId: string, taskId: string): TaskViewSummary | undefined {
+    return this.taskViews[`${hostId}/${taskId}`];
+  }
+
+  async refreshTasks(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    try {
+      const update = await client.call(client.wire.listTasks());
+      if (this.clients.get(hostId) !== client) return;
+      if (update.tasks !== undefined) {
+        this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId).concat(update.tasks);
+        this.saveListsToCache(hostId);
+        this.prefetchTasksMeta(hostId, update.tasks);
+      }
+    } catch (error) {
+      if (this.isMethodUnavailable(error)) return;
+    }
+  }
+
+  private prefetchTasksMeta(hostId: string, hostTasks: TaskSummary[]): void {
+    const live = hostTasks
+      .filter((t: TaskSummary): boolean => t.archivedAt === undefined)
+      .slice()
+      .sort((a: TaskSummary, b: TaskSummary): number => b.updatedAt - a.updatedAt)
+      .slice(0, 20);
+    for (let i = 0; i < live.length; i++) {
+      const task = live[i];
+      void this.loadTaskView(hostId, task.id, task.updatedAt);
+      if (this.hasMissingTaskSessions(hostId, task)) {
+        void this.loadTaskSessions(hostId, task.id);
+      }
+    }
+  }
+
+  private hasMissingTaskSessions(hostId: string, task: TaskSummary): boolean {
+    for (let i = 0; i < task.steps.length; i++) {
+      const sid = task.steps[i].sessionId;
+      if (sid !== undefined && sid.length > 0 && this.findSession(`${hostId}/${sid}`) === undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async loadTaskView(hostId: string, taskId: string, expectedUpdatedAt?: number): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    const key = `${hostId}/${taskId}`;
+    if (expectedUpdatedAt !== undefined && this.taskViewLoadedAt.get(key) === expectedUpdatedAt &&
+      this.taskViews[key] !== undefined) {
+      return;
+    }
+    if (this.taskViewInFlight.has(key)) return;
+    this.taskViewInFlight.add(key);
+    try {
+      const update = await client.call(client.wire.getTask(taskId));
+      if (this.clients.get(hostId) !== client) return;
+      if (update.taskView !== undefined) {
+        this.upsertTaskView(hostId, update.taskView);
+      }
+    } catch {
+      // Older hosts or deleted tasks simply stay on the summary.
+    } finally {
+      this.taskViewInFlight.delete(key);
+    }
+  }
+
+  async loadTaskSessions(hostId: string, taskId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (client === undefined || !this.hostOnline(hostId)) return;
+    const key = `${hostId}/${taskId}`;
+    if (this.taskSessionsInFlight.has(key)) return;
+    this.taskSessionsInFlight.add(key);
+    try {
+      await client.call(client.wire.listTaskSessions(taskId));
+    } catch {
+      // Older hosts or deleted tasks simply omit step session metadata.
+    } finally {
+      this.taskSessionsInFlight.delete(key);
+    }
+  }
+
+  private upsertTask(task: TaskSummary): void {
+    const idx = this.tasks.findIndex((t: TaskSummary): boolean => t.hostId === task.hostId && t.id === task.id);
+    if (idx >= 0) {
+      const next = this.tasks.slice();
+      next[idx] = task;
+      this.tasks = next;
+    } else {
+      this.tasks = this.tasks.concat(task);
+    }
+    this.saveListsToCache(task.hostId);
+    if (task.archivedAt === undefined && this.hasMissingTaskSessions(task.hostId, task)) {
+      void this.loadTaskSessions(task.hostId, task.id);
+    }
+  }
+
+  private upsertTaskView(hostId: string, view: TaskViewSummary): void {
+    const key = `${hostId}/${view.summary.id}`;
+    this.taskViewLoadedAt.set(key, view.summary.updatedAt);
+    const next: Record<string, TaskViewSummary> = {};
+    const keys = Object.keys(this.taskViews);
+    for (let i = 0; i < keys.length; i++) {
+      next[keys[i]] = this.taskViews[keys[i]];
+    }
+    next[key] = view;
+    this.taskViews = next;
+  }
+
+  private removeTaskLocal(hostId: string, taskId: string): void {
+    const key = `${hostId}/${taskId}`;
+    this.taskViewLoadedAt.delete(key);
+    this.tasks = this.tasks.filter((t: TaskSummary): boolean => !(t.hostId === hostId && t.id === taskId));
+    if (this.taskViews[key] !== undefined) {
+      const next: Record<string, TaskViewSummary> = {};
+      const keys = Object.keys(this.taskViews);
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i] !== key) next[keys[i]] = this.taskViews[keys[i]];
+      }
+      this.taskViews = next;
+    }
+    this.saveListsToCache(hostId);
   }
 
   setThemePreference(pref: ThemePreference): void {
@@ -528,15 +703,7 @@ export class AppStore {
   }
 
   get needsYouTotal(): number {
-    const subIndex = this.subSessionIndex();
-    let count = 0;
-    for (let i = 0; i < this.sessions.length; i++) {
-      const s = this.sessions[i];
-      if (s.phase === 'needs_you' || s.pendingRequestCount > 0 || subIndex.hasWaiting(s.id)) {
-        count += 1;
-      }
-    }
-    return count;
+    return buildHomeGroups(this.sessions.concat(this.subSessions), this.tasks, this.taskSessions, null).totalNeedsYou;
   }
 
   get botNeedsYouTotal(): number {
@@ -1052,6 +1219,11 @@ export class AppStore {
     for (let i = 0; i < this.botSessions.length; i++) {
       if (this.botSessions[i].id === sessionId) {
         return this.botSessions[i];
+      }
+    }
+    for (let i = 0; i < this.taskSessions.length; i++) {
+      if (this.taskSessions[i].id === sessionId) {
+        return this.taskSessions[i];
       }
     }
     return undefined;
@@ -1691,6 +1863,8 @@ export class AppStore {
       savedAt: Date.now(),
       sessions: this.sessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
       subSessions: this.subSessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
+      tasks: this.tasks.filter((t: TaskSummary): boolean => t.hostId === hostId),
+      taskSessions: this.taskSessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
       artifacts: this.artifacts.filter(a => a.hostId === hostId),
       bots: this.bots.filter((b: BotView): boolean => b.hostId === hostId),
       botRequests: this.botRequests.filter((r: BotRequest): boolean => r.hostId === hostId),
@@ -1734,6 +1908,16 @@ export class AppStore {
       selectionDirty = true;
       listsDirty = true;
     }
+    if (update.taskSessions !== undefined) {
+      this.taskSessions = this.taskSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId)
+        .concat(update.taskSessions.map((s: SessionSummary): SessionSummary =>
+          withSessionChanges(s, { id: hostId + '/' + s.id })));
+      this.syncSelection();
+      this.saveListsToCache(hostId);
+    }
+    if (update.taskView !== undefined) this.upsertTaskView(hostId, update.taskView);
+    if (update.taskChanged !== undefined) this.upsertTask(update.taskChanged);
+    if (update.taskRemovedId !== undefined) this.removeTaskLocal(hostId, update.taskRemovedId);
     if (update.sessions) {
       this.sessions = this.sessions.filter((s: SessionSummary) => s.hostId !== hostId)
         .concat(update.sessions.map((s: SessionSummary) => this.qualifySession(hostId, s)));
@@ -1947,6 +2131,7 @@ export class AppStore {
         const client = this.clients.get(host.id);
         if (client === undefined) return;
         await this.loadHostList(host.id, client);
+        void this.refreshTasks(host.id);
     }));
   }
 
@@ -2306,6 +2491,7 @@ export class AppStore {
       }
     }
     if (!resumed || (!wasOnline && !this.listRequests.has(host.id))) void this.loadHostList(host.id, client);
+    void this.refreshTasks(host.id);
     void this.refreshBots(host.id);
   }
 
@@ -2322,6 +2508,12 @@ export class AppStore {
       if (!this.subSessions.some((s: SessionSummary): boolean => s.hostId === hostId)) {
         this.subSessions = this.subSessions.concat(partitioned.subSessions);
       }
+    }
+    if (cached.tasks && !this.tasks.some((t: TaskSummary): boolean => t.hostId === hostId)) {
+      this.tasks = this.tasks.concat(cached.tasks);
+    }
+    if (cached.taskSessions && !this.taskSessions.some((s: SessionSummary): boolean => s.hostId === hostId)) {
+      this.taskSessions = this.taskSessions.concat(cached.taskSessions);
     }
     if (cached.artifacts) this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
     if (cached.bots && !this.bots.some((b: BotView): boolean => b.hostId === hostId)) {
@@ -2476,6 +2668,16 @@ export class AppStore {
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     this.sessions = this.sessions.filter((s) => s.hostId !== hostId);
     this.subSessions = this.subSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
+    this.tasks = this.tasks.filter((t: TaskSummary): boolean => t.hostId !== hostId);
+    this.taskSessions = this.taskSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
+    const retainedViews: Record<string, TaskViewSummary> = {};
+    const viewKeys = Object.keys(this.taskViews);
+    for (let i = 0; i < viewKeys.length; i++) {
+      if (!viewKeys[i].startsWith(hostId + '/')) {
+        retainedViews[viewKeys[i]] = this.taskViews[viewKeys[i]];
+      }
+    }
+    this.taskViews = retainedViews;
     this.bots = this.bots.filter((b: BotView): boolean => b.hostId !== hostId);
     this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== hostId);
     this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId);

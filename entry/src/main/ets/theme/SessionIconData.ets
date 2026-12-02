@@ -120,4 +120,36 @@ export const SESSION_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, I
   ['chevron-left', [
     { d: 'M15 6C15 6 9 10.4189 9 12C9 13.5812 15 18 15 18', strokeWidth: 1.5, filled: false },
   ]],
+  // Workflow flowchart mark (matches iOS Icons.xcassets/flowchart.symbolset).
+  ['flowchart', [
+    { d: 'M9 3.5H15C16.1 3.5 16.5 3.9 16.5 5C16.5 6.1 16.1 6.5 15 6.5H9C7.9 6.5 7.5 6.1 7.5 5C7.5 3.9 7.9 3.5 9 3.5Z', strokeWidth: 1.5, filled: false },
+    { d: 'M12 9.2L14.8 12L12 14.8L9.2 12Z', strokeWidth: 1.5, filled: false },
+    { d: 'M9 17.5H15C16.1 17.5 16.5 17.9 16.5 19C16.5 20.1 16.1 20.5 15 20.5H9C7.9 20.5 7.5 20.1 7.5 19C7.5 17.9 7.9 17.5 9 17.5Z', strokeWidth: 1.5, filled: false },
+    { d: 'M12 6.5V9.2M12 14.8V17.5', strokeWidth: 1.5, filled: false },
+    { d: 'M7.5 5H5.5C4.2 5 3.5 5.7 3.5 7V10C3.5 11.3 4.2 12 5.5 12H9.2', strokeWidth: 1.5, filled: false },
+    { d: 'M14.8 12H18.5C19.8 12 20.5 12.7 20.5 14V17C20.5 18.3 19.8 19 18.5 19H16.5', strokeWidth: 1.5, filled: false },
+  ]],
+  ['subsession', [
+    { d: 'M5 4V11C5 13.7614 7.23858 16 10 16H19', strokeWidth: 1.6, filled: false },
+    { d: 'M15.5 12.5L19 16L15.5 19.5', strokeWidth: 1.6, filled: false },
+  ]],
+  ['alert-circle', [
+    { d: 'M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12Z', strokeWidth: 1.5, filled: false },
+    { d: 'M12 8V12.5', strokeWidth: 1.5, filled: false },
+    { d: 'M12 16V16.01', strokeWidth: 2, filled: false },
+  ]],
+  ['pr', [
+    { d: 'M6 4A2 2 0 1 0 6 8A2 2 0 1 0 6 4Z', strokeWidth: 1.5, filled: false },
+    { d: 'M6 16A2 2 0 1 0 6 20A2 2 0 1 0 6 16Z', strokeWidth: 1.5, filled: false },
+    { d: 'M18 16A2 2 0 1 0 18 20A2 2 0 1 0 18 16Z', strokeWidth: 1.5, filled: false },
+    { d: 'M6 8V16', strokeWidth: 1.5, filled: false },
+    { d: 'M18 16V10C18 7.5 16.5 6 14 6H12M14 4L12 6L14 8', strokeWidth: 1.5, filled: false },
+  ]],
+  ['merge', [
+    { d: 'M6 4A2 2 0 1 0 6 8A2 2 0 1 0 6 4Z', strokeWidth: 1.5, filled: false },
+    { d: 'M6 16A2 2 0 1 0 6 20A2 2 0 1 0 6 16Z', strokeWidth: 1.5, filled: false },
+    { d: 'M18 16A2 2 0 1 0 18 20A2 2 0 1 0 18 16Z', strokeWidth: 1.5, filled: false },
+    { d: 'M6 8V16', strokeWidth: 1.5, filled: false },
+    { d: 'M6 8C6 13 10 18 16 18', strokeWidth: 1.5, filled: false },
+  ]],
 ]);

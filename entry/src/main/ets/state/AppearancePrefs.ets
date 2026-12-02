@@ -12,6 +12,7 @@ export const APPEARANCE_KEY_LANGUAGE: string = 'language';
 export const APPEARANCE_KEY_TEXT_SIZE_INDEX: string = 'textSizeIndex';
 export const APPEARANCE_KEY_TEXT_SIZE_FOLLOWS_SYSTEM: string = 'textSizeFollowsSystem';
 export const APPEARANCE_KEY_REDUCE_MOTION: string = 'reduceMotion';
+export const APPEARANCE_KEY_HOME_FOLDS: string = 'homeFolds';
 
 export interface AppearancePreferences {
   theme: string;
@@ -62,6 +63,45 @@ export function writeAppearancePref(key: string, value: string | number | boolea
   } catch {
     // A lost appearance write only costs the change across a restart.
   }
+}
+
+interface SavedFoldChoice {
+  key: string;
+  open: boolean;
+}
+
+const MAX_SAVED_FOLDS: number = 400;
+
+export function loadHomeFolds(): Record<string, boolean> {
+  const raw = readString(APPEARANCE_KEY_HOME_FOLDS, '');
+  if (raw.length === 0) return {};
+  try {
+    const parsed = JSON.parse(raw) as SavedFoldChoice[];
+    if (!Array.isArray(parsed)) return {};
+    const out: Record<string, boolean> = {};
+    for (let i = 0; i < parsed.length; i++) {
+      const item = parsed[i];
+      if (item !== null && typeof item === 'object' && typeof item.key === 'string' && typeof item.open === 'boolean') {
+        out[item.key] = item.open;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function writeHomeFolds(order: string[], map: Record<string, boolean>): void {
+  const start = order.length > MAX_SAVED_FOLDS ? order.length - MAX_SAVED_FOLDS : 0;
+  const list: SavedFoldChoice[] = [];
+  for (let i = start; i < order.length; i++) {
+    const key = order[i];
+    const open = map[key];
+    if (typeof open === 'boolean') {
+      list.push({ key, open });
+    }
+  }
+  writeAppearancePref(APPEARANCE_KEY_HOME_FOLDS, JSON.stringify(list));
 }
 
 function readString(key: string, fallback: string): string {
