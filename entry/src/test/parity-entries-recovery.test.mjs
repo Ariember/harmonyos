@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { arkModule } from './parity/arkui.mjs';
 import { paint } from './parity/transcript-fixture.mjs';
+import { bottomFixture, bottomOrder, releasable, bottomNodes, expectBottom, bottomClick } from './parity/bottom-fixture.mjs';
 import { fixture, screen, visible, absent, click, change, settle, deferred,
   LiveSessions, openWire, response, event, patch, rawSession, human, agent } from './parity/entries-fixture.mjs';
 
@@ -476,24 +477,139 @@ for (const state of ['heldOutside', 'auth_required']) test(`R25 ${state} keeps h
   assert.ok(ui.texts().some(text => state === 'heldOutside' ? text.includes('outside') : text.includes('Desktop H') && text.includes('sign in')));
 });
 
-const bottomStates = [
-  ['subagent', { origin: 'subagent' }, 'Subagent'], ['archived', { archivedAt: 100 }, 'Restore'],
-  ['gone', { worktree: { state: 'gone' } }, 'Archive'], ['auth', { status: 'auth_required' }, 'Sign in'],
-  ['offline', {}, 'is disconnected'], ['held', { heldOutside: true }, 'outside'],
-  ['permission', {}, 'Waiting for your approval'], ['bot approval', { botId: 'bot-1' }, 'Approve'],
-  ['composer', {}, 'Reply…'],
-];
-for (let i = 0; i < bottomStates.length; i++) for (let j = i + 1; j < bottomStates.length; j++) {
-  const [first, firstSession, label] = bottomStates[i]; const [second, secondSession] = bottomStates[j];
+for (let i = 0; i < bottomOrder.length; i++) for (const second of bottomOrder.slice(i + 1)) {
+  const first = bottomOrder[i];
   test(`R26 bottom precedence ${first} before ${second}`, async t => {
-    const permission = [first, second].includes('permission') ? [{ id: 'ask', kind: 'tool', title: 'Permission',
-      permission: { requestId: 'req', options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }] } }] : [];
-    const f = fixture(t, { session: { ...secondSession, ...firstSession }, entries: permission,
-      signal: [first, second].includes('offline') ? 'offline' : 'connected' });
-    const ui = await page(t, f);
-    assert.ok(ui.texts().some(text => text.toLowerCase().includes(label.toLowerCase())), ui.texts().join(' | '));
-    if (first !== 'composer') assert.equal(ui.nodes().filter(node => node.type === 'TextArea').length, 0);
+    const { ui } = await bottomFixture(t, [first, second]);
+    expectBottom(ui, first);
   });
+  // SubagentBar has no conversion action and WorktreeGoneBar only offers Archive.
+  // Remote releases require a live connection; offline pairs retain their snapshot.
+  if (releasable.has(first) && second !== 'offline') {
+    test(`R26 releasing ${first} exposes ${second} through the production update path`, async t => {
+      const f = await bottomFixture(t, [first, second]);
+      await f.release(first);
+      expectBottom(f.ui, second);
+    });
+  }
+}
+
+test('R26 ordinary session has exactly one bottom composer', async t => {
+  const { ui } = await bottomFixture(t);
+  expectBottom(ui, 'composer');
+});
+
+for (const signal of ['connecting', 'reconnecting', 'unreachable']) {
+  test(`R26 ${signal} keeps the editor because only offline selects AwayBar`, async t => {
+    const f = await bottomFixture(t);
+    f.signal(signal); await f.ui.settle();
+    expectBottom(f.ui, 'composer');
+  });
+}
+
+test('R26 bottom selector excludes the offline header and inline permission card', async t => {
+  const { ui } = await bottomFixture(t, ['offline', 'permission']);
+  visible(ui, 'Desktop H is disconnected');
+  const selected = new Set(bottomNodes(ui));
+  for (const node of ui.nodes()) {
+    let current = node;
+    while (current && current.type !== 'SessionHeader' && current.type !== 'Scroll') current = current.parent;
+    if (current) assert.ok(!selected.has(node), `${node.type} is outside the bottom area`);
+  }
+});
+
+test('R26 bottom selector rejects a Bot approval dock misplaced above the detail stack', async t => {
+  const { ui } = await bottomFixture(t, [], { bot: true });
+  const dock = ui.nodes().find(node => node.type === 'BotWorkApprovalDock');
+  assert.ok(bottomNodes(ui).includes(dock), 'the production dock is in the bottom overlay');
+  // Mutate only the captured control tree to check this fixture's location filter.
+  dock.parent.children = dock.parent.children.filter(node => node !== dock);
+  const detail = ui.nodes().find(node => node.type === 'SessionDetailPage');
+  const header = detail.parent.parent.parent;
+  header.children.unshift(dock);
+  dock.parent = header;
+  assert.ok(ui.nodes().includes(dock), 'the misplaced dock is still rendered on the page');
+  assert.ok(!bottomNodes(ui).includes(dock), 'a dock above the detail stack must not satisfy a bottom assertion');
+});
+
+for (const source of ['ledger', 'summary']) {
+  test(`R26 BotChat ${source} work replaces input and approves the target H2/S`, async t => {
+    const f = await bottomFixture(t, [], { bot: true, source });
+    expectBottom(f.ui, 'bot approval');
+    assert.equal(f.store.activeSessionId, 'H/S', 'the coordinator chat remains selected');
+    assert.ok(f.rpc('sessions.snapshot').some(call => call.hostId === 'H2' && call.params.sessionId === 'S'),
+      'the pending ask comes from the target computer');
+    await bottomClick(f.ui, 'Allow work S');
+    assert.deepEqual(f.rpc('permissions.respond').map(call => [call.hostId, call.params]),
+      [['H2', { sessionId: 'S', requestId: 'request-work-S', optionId: 'allow' }]]);
+  });
+
+  test(`R26 BotChat ${source} work opens the target H2/S`, async t => {
+    const f = await bottomFixture(t, [], { bot: true, source });
+    await bottomClick(f.ui, 'Open session');
+    assert.deepEqual(f.opened, ['H2/S']);
+  });
+
+  test(`R26 BotChat ${source} Message Bot restores input without resolving its work`, async t => {
+    const f = await bottomFixture(t, [], { bot: true, source });
+    await bottomClick(f.ui, 'Message Bot');
+    expectBottom(f.ui, 'composer');
+    assert.equal(f.store.waitingBotWorkItems(f.store.bots).length, 1);
+    assert.equal(f.rpc('permissions.respond').length, 0);
+    const input = bottomNodes(f.ui).find(node => node.type === 'TextArea');
+    input.attrs.onChange('Keep this message'); await f.ui.settle();
+    assert.equal(f.store.activeDraft.text, 'Keep this message');
+    f.workEvent('S'); await f.ui.settle();
+    expectBottom(f.ui, 'composer');
+  });
+
+  test(`R26 BotChat new ${source} work restores approval over a drafted message`, async t => {
+    const f = await bottomFixture(t, [], { bot: true, source });
+    await bottomClick(f.ui, 'Message Bot');
+    const input = bottomNodes(f.ui).find(node => node.type === 'TextArea');
+    assert.ok(input, 'Message Bot reveals the main-chat editor');
+    input.attrs.onChange('Draft survives the new approval');
+    f.workEvent('T'); await f.ui.settle();
+    assert.equal(f.store.activeDraft.text, 'Draft survives the new approval');
+    assert.deepEqual(f.store.waitingBotWorkItems(f.store.bots).map(item => item.fullSessionId).sort(), ['H2/S', 'H2/T']);
+    expectBottom(f.ui, 'bot approval');
+  });
+
+  test(`R26 BotChat finishing the last ${source} work restores input`, async t => {
+    const f = await bottomFixture(t, [], { bot: true, source });
+    expectBottom(f.ui, 'bot approval');
+    f.workEvent('S', 'delivered'); await f.ui.settle();
+    assert.equal(f.store.waitingBotWorkItems(f.store.bots).length, 0);
+    expectBottom(f.ui, 'composer');
+  });
+}
+
+test('R26 BotChat without waiting work keeps its main-chat input', async t => {
+  const { ui } = await bottomFixture(t, [], { bot: true, waiting: false });
+  expectBottom(ui, 'composer');
+});
+
+test('R26 Bot ownership alone does not give ordinary SessionDetailPage an approval dock', async t => {
+  const f = await bottomFixture(t, [], { bot: true });
+  assert.equal(f.store.waitingBotWorkItems(f.store.bots).length, 1);
+  const ui = paint(t, 'SessionDetailPage', { store: f.store, sessionId: f.id });
+  await ui.settle();
+  expectBottom(ui, 'composer');
+});
+
+// Only states independent of the bot_main origin can cover its approval dock.
+for (const first of ['archived', 'gone', 'auth', 'offline', 'held', 'permission']) {
+  test(`R26 BotChat ${first} takes precedence over pending work`, async t => {
+    const { ui } = await bottomFixture(t, [first], { bot: true });
+    expectBottom(ui, first);
+  });
+  if (releasable.has(first)) {
+    test(`R26 BotChat releasing ${first} restores pending-work approval`, async t => {
+      const f = await bottomFixture(t, [first], { bot: true });
+      await f.release(first);
+      expectBottom(f.ui, 'bot approval');
+    });
+  }
 }
 
 for (const tail of ['error', 'out_of_credit', 'user after error', 'information']) test(`R27 last notice ${tail}`, async t => {

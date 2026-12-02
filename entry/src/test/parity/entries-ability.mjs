@@ -1,6 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { arkModule } from './arkui.mjs';
+import { arkModule, render } from './arkui.mjs';
 import { settle } from './entries-fixture.mjs';
+
+export function visibleUsageHost(index) {
+  const root = render('Index', {}, { view: index, shallow: true });
+  const page = root.nodes().find(node => /^Usage(?:TabView|Page|View)$/.test(node.type));
+  if (!page) return undefined;
+  const props = page.args[0];
+  return props.hostId ?? props.store?.selectedHostId ?? null;
+}
 
 // Native lifecycle dependencies stay at the platform boundary. StorageLink/Watch
 // delivery uses the declarations on the real root component, not a test router.

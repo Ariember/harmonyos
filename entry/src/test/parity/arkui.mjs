@@ -162,7 +162,7 @@ const platform = {
   DividerShowType: enumValues, HdsNavigationTitleMode: enumValues, HdsBarStyle: enumValues,
   HdsNavigation: (...args) => add('HdsNavigation', args).chain,
   HdsTabs: (...args) => add('HdsTabs', args).chain,
-  HdsTabsController: class {},
+  HdsTabsController: class { changeIndex(index) { this.index = index; } },
   PersistentStorage: { persistProp() {} },
   UIAbility: class {},
   AppStorage: new Map(),

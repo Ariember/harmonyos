@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseBotList } from '../main/ets/state/BotProtocol.ts';
 import { fixture, screen, visible, absent, click, change, settle, rawSession, response, human, kit } from './parity/entries-fixture.mjs';
-import { abilityFixture } from './parity/entries-ability.mjs';
+import { abilityFixture, visibleUsageHost } from './parity/entries-ability.mjs';
 import { seedTask } from './parity/entries-records.mjs';
 import { widgetFixture, activityFixture, formRouterWant, registeredForm } from './parity/entries-platform.mjs';
 import { render } from './parity/arkui.mjs';
@@ -261,9 +261,11 @@ for (const temperature of ['cold', 'warm']) for (const [id, source, uri, route] 
   const f = fixture(t); f.store.closeSession();
   const native = await abilityFixture(t, f.store);
   await native.deliver({ uri }, temperature);
-  assert.equal(native.root.instance.overlayRoute, route);
-  if (route === 'session') assert.equal(f.store.activeSessionId, 'H/S');
-  if (route === 'create') assert.equal(f.rpc('sessions.create').length, 0);
+  if (route === 'usage') assert.equal(visibleUsageHost(native.root.instance), 'H');
+  else {
+    assert.equal(native.root.instance.overlayRoute, route);
+    assert.equal(f.store.activeSessionId, 'H/S');
+  }
 });
 
 function widgetData(t, { task = false } = {}) {
@@ -371,10 +373,7 @@ for (const temperature of ['cold', 'warm']) {
     const card = await widgetFixture(t, f, 'Overview', dimension);
     await card.chooseComputer('Desktop H2');
     await card.click('Plan H', temperature);
-    assert.equal(card.native.root.instance.overlayRoute, 'usage');
-    const root = render('Index', {}, { view: card.native.root.instance, shallow: true });
-    const page = root.nodes().find(node => /Usage/.test(node.type));
-    assert.ok(page, 'usage destination is rendered'); assert.equal(page.args[0].hostId, 'H');
+    assert.equal(visibleUsageHost(card.native.root.instance), 'H');
     assert.equal(f.rpc('sessions.open').length, 0);
   });
 }
@@ -419,36 +418,73 @@ function activityData(t) {
   return f;
 }
 
+const waitingActivity = { kind: 'waiting', count: 1, sessionId: 'S', requestId: 'request-H2',
+  title: 'Request on H2', body: 'Run pwd', actions: {
+    allow: { optionId: 'allow-once', label: 'Allow once' }, deny: { optionId: 'deny-once', label: 'Deny' },
+  } };
+
+test('usage destination probe follows the existing conversation action to its filtered tab', async t => {
+  const f = fixture(t); f.addHost('H2'); await f.store.openSession('H2/S');
+  const root = await screen(t, 'Index', { store: f.store, viewportWidth: 390, overlayRoute: 'session' }, { shallow: true });
+  assert.equal(visibleUsageHost(root.instance), undefined);
+  root.nodes().find(node => node.type === 'SessionDetailPage').args[0].onOpenUsage('H2');
+  assert.equal(visibleUsageHost(root.instance), 'H2');
+});
+
 // a1961418 WaitingRequestsActivity.LiveShown.link and RequestIntents. Use the
 // platform's published body/action WantAgents, including a signed state update.
 for (const temperature of ['cold', 'warm']) {
-  for (const kind of ['waiting', 'running', 'limit']) test(`E11 ${temperature} ${kind} activity body opens its H2 destination`, async t => {
-    const f = activityData(t), activity = await activityFixture(t, f);
-    await activity.receive({ kind, resetsAt: Date.now() + 3600000, window: 'weekly' });
-    await activity.body(temperature);
-    assert.equal(activity.native.root.instance.overlayRoute, kind === 'limit' ? 'usage' : 'session');
-    if (kind === 'limit') {
-      const root = render('Index', {}, { view: activity.native.root.instance, shallow: true });
-      const page = root.nodes().find(node => /Usage/.test(node.type));
-      assert.ok(page); assert.equal(page.args[0].hostId, 'H2');
-    } else {
-      assert.equal(f.store.activeSessionId, 'H2/S');
-      assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
-    }
-    assert.equal(f.rpc('permissions.respond').length, 0, 'body tap never approves the request');
-  });
+  for (const [description, fields] of [
+    ['waiting', waitingActivity], ['running', { kind: 'running', sessionId: 'S', title: 'Running on H2' }],
+    ['limit with window and reset', { kind: 'limit', agentId: 'codex', label: '5-hour', resetsAt: Date.now() + 3600000 }],
+    ['limit with window only', { kind: 'limit', agentId: 'a', label: 'weekly' }],
+    ['limit with reset only', { kind: 'limit', agentId: '🦊'.repeat(100), resetsAt: Date.now() + 3600000 }],
+  ]) {
+    test(`E11 ${temperature} ${description} activity body opens its H2 destination`, async t => {
+      const f = activityData(t), activity = await activityFixture(t, f);
+      await activity.receive(fields);
+      await activity.body(temperature);
+      if (fields.kind === 'limit') {
+        assert.equal(visibleUsageHost(activity.native.root.instance), 'H2');
+        assert.equal(f.store.activeSessionId, null);
+        assert.equal(f.rpc('sessions.open').length, 0);
+      } else {
+        assert.equal(activity.native.root.instance.overlayRoute, 'session');
+        assert.equal(f.store.activeSessionId, 'H2/S');
+        assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
+      }
+      assert.equal(f.rpc('permissions.respond').length, 0, 'body tap never approves the request');
+    });
+  }
+
+  // PushContent.kind accepts a limit only for an agent ID of 1...200 UTF-16 code units.
+  for (const [name, fields] of [['missing', {}], ['empty', { agentId: '' }], ['non-string', { agentId: 27 }],
+    ['over 200 UTF-16 units', { agentId: '🦊'.repeat(100) + 'a' }]]) {
+    test(`E11 ${temperature} limit with ${name} agent ID cannot open usage or a session`, async t => {
+      const f = activityData(t), activity = await activityFixture(t, f);
+      await activity.receive({ kind: 'limit', label: '5-hour', resetsAt: Date.now() + 3600000, ...fields });
+      // A system surface that displays the unavailable state may still open the app.
+      if (activity.published.length && activity.current().clickAction) await activity.body(temperature);
+      assert.equal(activity.native.root.instance.overlayRoute, 'none');
+      assert.equal(visibleUsageHost(activity.native.root.instance), undefined);
+      assert.equal(f.store.activeSessionId, null);
+      assert.equal(f.rpc('sessions.open').length, 0);
+      assert.equal(f.rpc('permissions.respond').length, 0);
+    });
+  }
 
   for (const state of ['expired', 'no target']) test(`E11 ${temperature} ${state} activity body wakes the application safely`, async t => {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1800000000000 });
     const f = activityData(t), activity = await activityFixture(t, f);
-    await activity.receive({});
-    const original = activity.current();
+    await activity.receive(waitingActivity);
+    activity.current();
+    const before = activity.published.length;
     if (state === 'expired') {
       // iOS LiveActivityPicker.activeStaleHorizon is 30 minutes.
       t.mock.timers.tick(30 * 60 * 1000 + 1); await settle();
-    } else await activity.receive({ kind: 'waiting', count: 0, sessionId: undefined }, 'update');
+    } else await activity.receive({ kind: 'waiting', count: 0 }, 'update');
     const current = activity.current();
-    assert.notEqual(current, original, 'stale/empty state updates the system surface');
+    assert.ok(activity.published.length > before, 'stale/empty state updates the system surface');
     assert.match(current.title, /sync paused|open kettu/i);
     assert.ok(!current.layoutData?.isServiceButtonsDisplayed || !current.layoutData?.serviceButtons?.some(button => /allow|deny/i.test(button.name)),
       'inactive activity offers no stale permission action');
@@ -463,7 +499,7 @@ for (const temperature of ['cold', 'warm']) {
   for (const [label, optionId] of [['Allow once', 'allow-once'], ['Deny', 'deny-once']]) {
     test(`E11 ${temperature} activity ${label} submits the source request without body navigation`, async t => {
       const f = activityData(t), activity = await activityFixture(t, f);
-      await activity.receive({});
+      await activity.receive(waitingActivity);
       await activity.button(label, temperature);
       assert.deepEqual(f.rpc('permissions.respond').map(call => [call.hostId, call.params]),
         [['H2', { sessionId: 'S', requestId: 'request-H2', optionId }]]);

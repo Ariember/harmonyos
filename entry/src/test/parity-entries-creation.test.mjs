@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
-import { fixture, screen, visible, absent, click, settle, rawSession } from './parity/entries-fixture.mjs';
+import { fixture, screen, visible, absent, click, settle, rawSession, human, agent } from './parity/entries-fixture.mjs';
 import { taskRecord } from './parity/entries-records.mjs';
 
 const readyAgent = { id: 'codex', name: 'Codex', state: 'ready', registered: true, capabilities: { listSessions: true } };
@@ -81,12 +82,30 @@ async function chooseWorktree(ui, base) {
 
 const pickUpTitle = 'Pick up where you left off';
 const pickUpRows = ['Session on H2', 'Session on H', 'Offline session'];
+const cachedQuestion = 'Check the offline migration';
+const cachedAnswer = 'The offline migration kept all 27 records.';
+const onlineAnswers = ['H has an unrelated deployment result.', 'H2 has a different approval result.'];
+
+function pickUpCache(t) {
+  const files = new Map();
+  const cache = new DeviceCache('/cache', {
+    read: path => files.get(path),
+    write: (path, text) => files.set(path, text),
+    remove: path => files.delete(path),
+    list: path => [...files.keys()].filter(file => file.startsWith(path + '/')),
+    size: path => [...files].filter(([file]) => file.startsWith(path + '/'))
+      .reduce((total, [, text]) => total + Buffer.byteLength(text), 0),
+  });
+  t.after(() => cache.close());
+  return cache;
+}
 
 // Feed host summaries through the same list response as a connected computer.
-async function pickUp(t, { gate, width } = {}) {
+async function pickUp(t, { gate, width, cached = false } = {}) {
   const f = seedCreation(t);
   f.addHost('offline');
   f.addHost('removed');
+  if (cached) f.store.deviceCache = pickUpCache(t);
   const row = (id, title, updatedAt, extra = {}) => rawSession({ id, title, updatedAt, origin: 'user', ...extra });
   const excluded = [
     row('archived', 'Archived session', 93, { archivedAt: 94 }),
@@ -98,11 +117,29 @@ async function pickUp(t, { gate, width } = {}) {
     ['H', [...excluded, row('old', 'Older session', 1), row('S', pickUpRows[1], 20, { status: 'running' })]],
     ['H2', [row('S', pickUpRows[0], 30, { status: 'awaiting_permission', permissionCount: 1 })]],
     ['removed', [row('S', 'Former computer', 99)]],
-    ['offline', [row('cached', pickUpRows[2], 11, { status: 'failed' })]],
+    ['offline', [row('S', pickUpRows[2], 11, { status: 'failed' })]],
   ]);
   if (gate === 'no candidates') for (const id of lists.keys()) lists.set(id, excluded);
   f.replies.set('sessions.list', (_request, host) => lists.get(host));
   for (const client of f.clients.values()) await client.call(client.wire.listSessions());
+  if (cached) {
+    f.replies.set('sessions.snapshot', (request, host) => ({
+      session: lists.get(host).find(session => session.id === request.params.sessionId), seq: 0,
+      entries: host === 'offline' ? [human('offline-question', cachedQuestion), agent('offline-answer', cachedAnswer)]
+        : [agent('online-answer', onlineAnswers[host === 'H' ? 0 : 1])],
+    }));
+    for (const host of ['H', 'H2', 'offline']) {
+      const client = f.clients.get(host);
+      await client.call(client.wire.snapshotSession('S'));
+    }
+    f.store.deviceCache.flush();
+    assert.equal(f.store.deviceCache.thread('offline', 'S')?.thread.entries[1]?.text, cachedAnswer,
+      'production snapshot delivery persisted the offline answer');
+    // Evict the in-memory copy so opening must decode the saved DeviceCache data.
+    delete f.store.threads['offline/S'];
+    f.store.sessions = f.store.sessions.filter(session => session.hostId !== 'offline');
+    f.store.restoreCachedLists('offline');
+  }
   // Both lists remain cached after disconnection. Only the second host revoked pairing.
   f.store.hosts = f.store.hosts.map(host => ['offline', 'removed'].includes(host.id)
     ? { ...host, connection: 'offline', signal: 'offline', connectionReason: host.id === 'removed' ? 'removed' : undefined }
@@ -176,6 +213,66 @@ for (const width of [390, 1024]) for (const [host, title] of [['H', pickUpRows[1
       composer.instance.aboutToAppear(); await settle(); await settle(); composer.refresh();
       visible(composer, pickUpTitle); visible(composer, title);
     }
+  });
+}
+
+function cachedDetail(f, page) {
+  assert.equal(f.store.activeSessionId, 'offline/S');
+  assert.equal(f.store.activeHost?.id, 'offline');
+  visible(page, cachedQuestion); visible(page, cachedAnswer);
+  for (const text of onlineAnswers) absent(page, text);
+}
+
+function noSessionRequests(f, since) {
+  assert.deepEqual(f.calls.slice(since).filter(call => [
+    'sessions.open', 'sessions.snapshot', 'sessions.create', 'sessions.prompt', 'sessions.queue', 'sessions.watch',
+  ].includes(call.method)), [], 'opening cached history and returning sends no session request to any host');
+}
+
+test('E16 cache fixture restores persisted history through production openSession', async t => {
+  const f = await pickUp(t, { cached: true });
+  assert.equal(f.store.threads['offline/S'], undefined);
+  assert.equal(f.store.clients.has('offline'), false);
+  const cacheRead = t.mock.method(f.store.deviceCache, 'thread');
+  const since = f.calls.length;
+  await f.store.openSession('offline/S');
+  const page = await screen(t, 'SessionDetailPage', { store: f.store, sessionId: 'offline/S' });
+  assert.ok(cacheRead.mock.calls.some(call => call.arguments[0] === 'offline' && call.arguments[1] === 'S'),
+    'production openSession reads the offline host and raw session ID from the cache');
+  assert.equal(f.store.activeThread.sessionId, 'offline/S');
+  assert.deepEqual(f.store.activeThread.entries.map(entry => entry.id), ['offline-question', 'offline-answer']);
+  cachedDetail(f, page); noSessionRequests(f, since);
+});
+
+for (const width of [390, 1024]) {
+  test(`E16 width=${width} clicks offline cached S beside online S and follows the iOS return path`, async t => {
+    const f = await pickUp(t, { width, cached: true });
+    assert.equal(f.store.selectedHostId, 'H', 'the creation target stays on an available online computer');
+    assert.equal(f.store.hosts.find(host => host.id === 'H')?.signal, 'connected');
+    assert.equal(f.store.threads['offline/S'], undefined, 'the selected thread starts exclusively in the cache');
+    const since = f.calls.length;
+    await click(f.ui, pickUpRows[2]); f.root.refresh();
+    assert.equal(f.store.activeSessionId, 'offline/S', 'the row routes by its host and raw session ID');
+    if (width === 1024) {
+      assert.ok(f.root.nodes().some(node => node.type === 'NewSessionPage'),
+        'iOS regular width keeps New session presented over the selected detail');
+      await click(f.ui, 'Back'); f.root.refresh();
+    }
+    const detail = f.root.nodes().find(node => node.type === 'SessionDetailPage');
+    assert.equal(detail?.args[0]?.sessionId, 'offline/S', 'the rendered destination belongs to the offline computer');
+    const page = await screen(t, 'SessionDetailPage', detail.args[0]);
+    cachedDetail(f, page); noSessionRequests(f, since);
+    if (width === 390) {
+      await click(page, 'Back'); f.root.refresh();
+      const returned = f.root.nodes().find(node => node.type === 'NewSessionPage');
+      assert.ok(returned, 'Back from cached detail returns to the creation page');
+      const composer = await screen(t, 'NewSessionPage', returned.args[0]);
+      composer.instance.aboutToAppear(); await settle(); await settle(); composer.refresh();
+      visible(composer, pickUpTitle); visible(composer, pickUpRows[2]);
+      assert.equal(composer.nodes().find(node => node.type === 'TextArea')?.args[0]?.text, '');
+      assert.ok(!f.root.nodes().some(node => node.type === 'SessionDetailPage'));
+    } else absent(page, 'Back');
+    noSessionRequests(f, since);
   });
 }
 

@@ -39,10 +39,11 @@ export function registeredForm(module, name, readProfile) {
   assert.fail(`registered ${name} system card`);
 }
 
-export async function widgetFixture(t, f, name, dimension) {
+export async function widgetFixture(t, f, name, dimension, nativeServices = {}) {
   const { extension, form } = registeredForm(manifest, name, profile =>
     JSON.parse(readFileSync(new URL(`../../main/resources/base/profile/${profile}.json`, import.meta.url), 'utf8')));
   const updates = new Map();
+  const updateCalls = [];
   const emitted = [];
   const pending = [];
   let provider;
@@ -53,15 +54,17 @@ export async function widgetFixture(t, f, name, dimension) {
     FormExtensionAbility: class {},
     formInfo: { FormParam },
     formBindingData: { createFormBindingData: data => ({ data: typeof data === 'string' ? data : JSON.stringify(data) }) },
-    formProvider: { updateForm: async (id, data) => { updates.set(id, data); } },
+    formProvider: { updateForm: async (id, data) => { updates.set(id, data); updateCalls.push({ id, data }); } },
     postCardAction(_component, action) {
       emitted.push(structuredClone(action));
       if (action.action === 'message') {
+        assert.equal(typeof provider.onFormEvent, 'function', 'card message reaches its registered provider');
         pending.push(Promise.resolve(provider.onFormEvent(formId, JSON.stringify(action.params ?? {}))));
       } else {
         pending.push(deliver(formRouterWant(action, formId)));
       }
     },
+    ...nativeServices,
   };
   native = await abilityFixture(t, f.store, services);
   await native.deliver({}, 'cold');
@@ -102,7 +105,12 @@ export async function widgetFixture(t, f, name, dimension) {
     Object.assign(ui.instance, data());
     ui.refresh();
   }
-  return { native, ui, emitted,
+  return { native, ui, emitted, updateCalls, data, flush,
+    async refresh() {
+      assert.equal(typeof provider.onUpdateForm, 'function', 'system refresh reaches its registered provider');
+      await provider.onUpdateForm(formId);
+      await flush();
+    },
     async click(label, launch = 'warm') {
       temperature = launch;
       await ui.click(label);
@@ -183,9 +191,7 @@ export async function activityFixture(t, f) {
   }
   return { native, published, stopped, delivered,
     async receive(fields, event = 'start') {
-      const body = { v: 1, host: keys.hostId, hostName: 'Desktop H2', at: Date.now(), tag: 'activity-H2-S',
-        kind: 'waiting', count: 1, sessionId: 'S', requestId: 'request-H2', title: 'Request on H2', body: 'Run pwd',
-        actions: { allow: { optionId: 'allow-once', label: 'Allow once' }, deny: { optionId: 'deny-once', label: 'Deny' } }, ...fields };
+      const body = { v: 1, host: keys.hostId, hostName: 'Desktop H2', at: Date.now(), tag: 'activity-H2', ...fields };
       const seal = async value => kit.encodeBase64Url(await kit.sealPushBytes(kit.utf8Encode(JSON.stringify(value)),
         device.publicKey, kit.decodeBase64Url(keys.hostSeed)));
       const push = { type: 'liveactivity', event, sealed: await seal(body) };

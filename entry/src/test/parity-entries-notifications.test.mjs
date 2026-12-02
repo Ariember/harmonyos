@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { emptySecuritySnapshot } from '../main/ets/state/SecurityLockModel.ts';
 import { fixture, screen, visible, settle, kit } from './parity/entries-fixture.mjs';
-import { abilityFixture } from './parity/entries-ability.mjs';
+import { abilityFixture, visibleUsageHost } from './parity/entries-ability.mjs';
 import { arkModule } from './parity/arkui.mjs';
 
 const { keys } = JSON.parse(readFileSync(new URL('../../../kettu_kit/src/test/vectors/push-vectors.json', import.meta.url), 'utf8'));
@@ -139,7 +139,8 @@ for (const temperature of ['cold', 'warm']) for (const target of destinations) {
     await f.fire(notification.wantAgent, temperature);
     if (target.kind === 'device-request') {
       const ui = await screen(t, 'Index', {}, { view: f.native.root.instance }); visible(ui, 'Tablet request');
-    } else assert.equal(f.native.root.instance.overlayRoute, route);
+    } else if (route === 'usage') assert.equal(visibleUsageHost(f.native.root.instance), 'H2');
+    else assert.equal(f.native.root.instance.overlayRoute, route);
     if (target.sessionId) {
       assert.equal(f.store.activeSessionId, 'H2/S');
       assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
