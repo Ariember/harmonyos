@@ -7,7 +7,22 @@ import {
   AccountPairingFailure,
   AccountPairingStep,
   ArtifactSummary,
-  BotSummary,
+  BotChangeDecision,
+  BotChanges,
+  BotChannelBindingPatch,
+  BotChannelConfigPatch,
+  BotChannelTestResult,
+  BotChannelView,
+  BotDispatchParams,
+  BotDraft,
+  BotHostTarget,
+  BotPairingCode,
+  BotRequest,
+  BotRoutineSummary,
+  BotSendMainResult,
+  BotView,
+  BotWorkspaceFileContent,
+  BotWorkspaceList,
   buildHarmonyHello,
   buildPreferMessage,
   ConversationRow,
@@ -22,6 +37,7 @@ import {
   PairedHost,
   decodeBase64Url,
   encodeBase64Url,
+  sortBotsHomeOrder,
   utf8Encode,
   HostConnectionKind,
   parsePairingLink,
@@ -46,8 +62,15 @@ import { AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import { pickAttachments, prepareAttachment, attachmentName, releaseCameraCapture } from './AttachmentPicker';
 import type { AttachmentSource } from './AttachmentPicker';
-import type { ArtifactContent, PublishedArtifactMark, AttachmentRecord, ConversationSearch, HostFolderListing, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate, SearchRoutine } from './LiveSessions';
-import { HostSessions } from './HostSessions';
+import type { AgentStartOptions, ArtifactContent, PublishedArtifactMark, AttachmentRecord, ConversationSearch, HostFolderListing, LiveAgent, LiveProject, LiveSessionRequest, LiveSessionUpdate, SearchRoutine } from './LiveSessions';
+import {
+  allDiscoveredBotTargets,
+  collectWaitingBotWork,
+  extractPendingAsk,
+  waitingBotWorkCountForBot,
+} from './BotHelpers';
+import type { PendingBotAsk, WaitingBotWorkItem } from './BotHelpers';
+import { HostCallError, HostSessions } from './HostSessions';
 import { LiveHost } from './LiveHost';
 import type { NativeHostCallbacks } from './LiveHost';
 import { withSessionChanges, withThread } from './SessionUpdates';
@@ -137,7 +160,18 @@ export class AppStore {
   usageLimits: UsageLimitsCards = { cards: [], unreported: [] };
   usageLimitHosts: UsageLimitsHost[] = [];
   usageLimitsBusy: boolean = false;
-  bots: BotSummary[] = [];
+  bots: BotView[] = [];
+  botRequests: BotRequest[] = [];
+  botChannels: BotChannelView[] = [];
+  botSessions: SessionSummary[] = [];
+  botTargetsByHost: Record<string, BotHostTarget[]> = {};
+  botAvatars: Record<string, string> = {};
+  botPendingAsks: Record<string, PendingBotAsk> = {};
+  agentOptionsByHost: Record<string, AgentStartOptions[]> = {};
+  hostAgentsByHost: Record<string, LiveAgent[]> = {};
+  hostProjectsByHost: Record<string, LiveProject[]> = {};
+  private botAvatarPending: Set<string> = new Set();
+  private botAskPending: Set<string> = new Set();
   artifacts: ArtifactSummary[] = [];
   deletedArtifacts: ArtifactSummary[] = [];
   artifactLoading: string[] = [];
@@ -446,10 +480,514 @@ export class AppStore {
     return count;
   }
 
+  get botNeedsYouTotal(): number {
+    let total = 0;
+    for (let i = 0; i < this.bots.length; i++) {
+      const bot = this.bots[i];
+      total += Math.max(bot.needsYouCount, waitingBotWorkCountForBot(bot.id, this.botSessions));
+    }
+    return total;
+  }
+
+  botById(hostId: string, botId: string): BotView | undefined {
+    return this.bots.find((b: BotView): boolean => b.hostId === hostId && b.id === botId);
+  }
+
+  hostById(hostId: string): HostSummary | undefined {
+    return this.hosts.find((h: HostSummary): boolean => h.id === hostId);
+  }
+
+  isHostConnected(hostId: string): boolean {
+    const h = this.hostById(hostId);
+    return h !== undefined && this.signal(h) === 'connected';
+  }
+
+  requestsForBot(hostId: string, botId: string): BotRequest[] {
+    return this.botRequests.filter((r: BotRequest): boolean => r.hostId === hostId && r.botId === botId);
+  }
+
+  channelsForHost(hostId: string): BotChannelView[] {
+    return this.botChannels.filter((c: BotChannelView): boolean => c.hostId === hostId);
+  }
+
+  waitingBotWorkCount(botId: string): number {
+    return waitingBotWorkCountForBot(botId, this.botSessions);
+  }
+
+  waitingBotWorkItems(bots: BotView[]): WaitingBotWorkItem[] {
+    return collectWaitingBotWork(bots, this.botRequests, this.botSessions, this.hosts);
+  }
+
+  discoveredTargetsForHost(host: HostSummary): BotHostTarget[] {
+    return allDiscoveredBotTargets(
+      host,
+      this.hosts,
+      (h: HostSummary): boolean => this.signal(h) === 'connected',
+      this.botTargetsByHost,
+      this.hostProjectsByHost,
+      this.hostAgentsByHost,
+    );
+  }
+
+  agentNameForHost(hostId: string, agentId: string): string {
+    const found = (this.hostAgentsByHost[hostId] ?? []).find((a: LiveAgent): boolean => a.id === agentId);
+    return found !== undefined ? found.name : agentId;
+  }
+
+  private isMethodUnavailable(error: Error): boolean {
+    if (error instanceof HostCallError) {
+      return error.code === 'unknown_method' || error.code === 'method_not_found';
+    }
+    return error.message.includes('unknown_method') || error.message.includes('method_not_found');
+  }
+
+  private requireBotClient(hostId: string): HostSessions {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    return client;
+  }
+
+  private upsertBot(bot: BotView): void {
+    const filtered = this.bots.filter((b: BotView): boolean => !(b.hostId === bot.hostId && b.id === bot.id));
+    this.bots = sortBotsHomeOrder(filtered.concat([bot]));
+    this.saveListsToCache(bot.hostId);
+  }
+
+  private removeBotLocal(hostId: string, botId: string): void {
+    this.bots = this.bots.filter((b: BotView): boolean => !(b.hostId === hostId && b.id === botId));
+    this.botRequests = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === hostId && r.botId === botId));
+    const avatarKey = `${hostId}/${botId}`;
+    if (this.botAvatars[avatarKey] !== undefined) {
+      const nextAvatars: Record<string, string> = {};
+      for (const k of Object.keys(this.botAvatars)) {
+        if (k !== avatarKey) nextAvatars[k] = this.botAvatars[k];
+      }
+      this.botAvatars = nextAvatars;
+    }
+    this.saveListsToCache(hostId);
+  }
+
+  private upsertBotRequest(req: BotRequest): void {
+    const filtered = this.botRequests.filter((r: BotRequest): boolean => !(r.hostId === req.hostId && r.id === req.id));
+    this.botRequests = filtered.concat([req]).sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+    this.saveListsToCache(req.hostId);
+  }
+
+  private upsertBotChannel(channel: BotChannelView): void {
+    const idx = this.botChannels.findIndex((c: BotChannelView): boolean =>
+      c.hostId === channel.hostId && c.channelKey === channel.channelKey);
+    const next = this.botChannels.slice();
+    if (idx >= 0) next[idx] = channel;
+    else next.push(channel);
+    this.botChannels = next;
+    this.saveListsToCache(channel.hostId);
+  }
+
+  async refreshBots(hostId?: string): Promise<void> {
+    const targetIds: string[] = hostId !== undefined
+      ? [hostId]
+      : this.hosts.filter((h: HostSummary): boolean => this.signal(h) === 'connected').map((h: HostSummary): string => h.id);
+    await Promise.all(targetIds.map(async (id: string): Promise<void> => {
+      const client = this.clients.get(id);
+      if (!client || !this.hostOnline(id)) return;
+      await Promise.all([
+        (async (): Promise<void> => {
+          try {
+            const update = await client.call(client.wire.listBots());
+            if (this.clients.get(id) !== client || update.botList === undefined) return;
+            const list = update.botList;
+            this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(list.bots));
+            this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
+              .concat(list.requests)
+              .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+            this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== id).concat(list.channels);
+            this.saveListsToCache(id);
+          } catch (error) {
+            if (!this.isMethodUnavailable(error as Error)) {
+              console.warn('bots.list failed:', (error as Error).message);
+            }
+          }
+        })(),
+        this.refreshBotTargets(id),
+        this.refreshHostBotMeta(id),
+      ]);
+    }));
+  }
+
+  private async refreshHostBotMeta(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    await Promise.all([
+      (async (): Promise<void> => {
+        try {
+          const res = await client.call(client.wire.listAgents());
+          if (this.clients.get(hostId) === client && res.agents !== undefined) {
+            const next: Record<string, LiveAgent[]> = {};
+            for (const k of Object.keys(this.hostAgentsByHost)) next[k] = this.hostAgentsByHost[k];
+            next[hostId] = res.agents;
+            this.hostAgentsByHost = next;
+          }
+        } catch { /* ignore */ }
+      })(),
+      (async (): Promise<void> => {
+        try {
+          const res = await client.call(client.wire.listProjects());
+          if (this.clients.get(hostId) === client && res.projects !== undefined) {
+            const next: Record<string, LiveProject[]> = {};
+            for (const k of Object.keys(this.hostProjectsByHost)) next[k] = this.hostProjectsByHost[k];
+            next[hostId] = res.projects;
+            this.hostProjectsByHost = next;
+          }
+        } catch { /* ignore */ }
+      })(),
+      this.refreshAgentOptions(hostId),
+    ]);
+  }
+
+  async refreshAgentOptions(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    try {
+      const res = await client.call(client.wire.listAgentOptions());
+      if (this.clients.get(hostId) === client && res.agentStartOptions !== undefined) {
+        const next: Record<string, AgentStartOptions[]> = {};
+        for (const k of Object.keys(this.agentOptionsByHost)) next[k] = this.agentOptionsByHost[k];
+        next[hostId] = res.agentStartOptions;
+        this.agentOptionsByHost = next;
+      }
+    } catch { /* Older hosts omit agents.options */ }
+  }
+
+  async refreshBotTargets(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    try {
+      const res = await client.call(client.wire.listBotTargets());
+      if (this.clients.get(hostId) === client && res.botTargets !== undefined) {
+        const next: Record<string, BotHostTarget[]> = {};
+        for (const k of Object.keys(this.botTargetsByHost)) next[k] = this.botTargetsByHost[k];
+        next[hostId] = res.botTargets;
+        this.botTargetsByHost = next;
+      }
+    } catch { /* Older hosts omit bots.listTargets */ }
+  }
+
+  async refreshBotChannels(hostId: string): Promise<void> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    try {
+      const res = await client.call(client.wire.listBotChannels());
+      if (this.clients.get(hostId) === client && res.botChannels !== undefined) {
+        this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId)
+          .concat(res.botChannels);
+        this.saveListsToCache(hostId);
+      }
+    } catch { /* ignore */ }
+  }
+
+  async createBot(hostId: string, draft: BotDraft): Promise<BotView> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.createBot(draft));
+    if (res.botChanged === undefined) throw new Error('Missing bot in host response');
+    this.upsertBot(res.botChanged);
+    return res.botChanged;
+  }
+
+  async updateBot(hostId: string, botId: string, changes: BotChanges): Promise<BotView> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.updateBot(botId, changes));
+    if (res.botChanged === undefined) throw new Error('Missing bot in host response');
+    this.upsertBot(res.botChanged);
+    return res.botChanged;
+  }
+
+  async deleteBot(hostId: string, botId: string, keepSessions: boolean = true): Promise<void> {
+    const client = this.requireBotClient(hostId);
+    await client.call(client.wire.deleteBot(botId, keepSessions));
+    this.removeBotLocal(hostId, botId);
+  }
+
+  async resetBotMain(hostId: string, botId: string): Promise<BotView> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.resetBotMain(botId));
+    if (res.botChanged === undefined) throw new Error('Missing bot in host response');
+    this.upsertBot(res.botChanged);
+    return res.botChanged;
+  }
+
+  async sendBotMain(hostId: string, botId: string, textValue: string): Promise<BotSendMainResult> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.sendBotMain(botId, textValue));
+    if (res.botSendMain === undefined) throw new Error('Missing sendMain response');
+    this.upsertBot(res.botSendMain.bot);
+    return res.botSendMain;
+  }
+
+  async setBotPaused(hostId: string, botId: string, paused: boolean): Promise<BotView> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.setBotPaused(botId, paused));
+    if (res.botChanged === undefined) throw new Error('Missing bot in host response');
+    this.upsertBot(res.botChanged);
+    return res.botChanged;
+  }
+
+  async dispatchBot(hostId: string, params: BotDispatchParams): Promise<BotRequest> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.dispatchBot(params));
+    if (res.botRequest === undefined) throw new Error('Missing dispatch request');
+    this.upsertBotRequest(res.botRequest);
+    return res.botRequest;
+  }
+
+  async detachBotSession(hostId: string, sessionId: string): Promise<boolean> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.detachBotSession(sessionId));
+    const ok = res.botDetached === true;
+    if (ok) void this.refreshBots(hostId);
+    return ok;
+  }
+
+  async retryBotRequest(hostId: string, requestId: string): Promise<BotRequest> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.retryPendingBotRequest(requestId));
+    if (res.botRequest === undefined) throw new Error('Missing request in response');
+    this.upsertBotRequest(res.botRequest);
+    return res.botRequest;
+  }
+
+  async cancelBotRequest(hostId: string, requestId: string): Promise<void> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.cancelBotRequest(requestId));
+    if (res.botRequest !== undefined) this.upsertBotRequest(res.botRequest);
+  }
+
+  async archiveDoneBotRequests(hostId: string, botId: string): Promise<number> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.archiveDoneBotRequests(botId));
+    await this.refreshBots(hostId);
+    return res.botArchivedCount ?? 0;
+  }
+
+  async answerBotChange(
+    fullSessionId: string,
+    entryId: string,
+    decision: BotChangeDecision,
+    keepSessions?: boolean,
+  ): Promise<void> {
+    const target = this.target(fullSessionId);
+    if (target === undefined) throw new Error('Host is offline');
+    await target.client.call(target.client.wire.answerBotChange(target.id, entryId, decision, keepSessions));
+  }
+
+  async botWorkspaceList(hostId: string, botId: string, path?: string): Promise<BotWorkspaceList> {
+    const client = this.requireBotClient(hostId);
+    try {
+      const res = await client.call(client.wire.botWorkspaceList(botId, path));
+      return res.botWorkspaceList ?? { botId, displayPath: '', currentPath: path ?? '', totalBytes: 0, entries: [] };
+    } catch (error) {
+      if (this.isMethodUnavailable(error as Error)) {
+        return { botId, displayPath: '', currentPath: path ?? '', totalBytes: 0, entries: [] };
+      }
+      throw error instanceof Error ? error : new Error('Workspace request failed');
+    }
+  }
+
+  async botWorkspaceRead(hostId: string, botId: string, path: string): Promise<BotWorkspaceFileContent> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.botWorkspaceRead(botId, path));
+    if (res.botWorkspaceFile === undefined) throw new Error('Missing file content');
+    return res.botWorkspaceFile;
+  }
+
+  async botWorkspaceClean(hostId: string, botId: string, path?: string): Promise<number> {
+    const client = this.requireBotClient(hostId);
+    try {
+      const res = await client.call(client.wire.botWorkspaceClean(botId, path));
+      return res.botWorkspaceRemoved ?? 0;
+    } catch (error) {
+      if (this.isMethodUnavailable(error as Error)) return 0;
+      throw error instanceof Error ? error : new Error('Clean workspace failed');
+    }
+  }
+
+  async botWorkspaceReveal(hostId: string, botId: string, path?: string): Promise<boolean> {
+    const client = this.requireBotClient(hostId);
+    try {
+      const res = await client.call(client.wire.botWorkspaceReveal(botId, path));
+      return res.botWorkspaceRevealed === true;
+    } catch (error) {
+      if (this.isMethodUnavailable(error as Error)) return false;
+      throw error instanceof Error ? error : new Error('Reveal workspace failed');
+    }
+  }
+
+  async configureBotChannel(hostId: string, channelKey: string, config: BotChannelConfigPatch): Promise<BotChannelView> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.configureBotChannel(channelKey, config));
+    if (res.botChannel === undefined) throw new Error('Missing channel in response');
+    this.upsertBotChannel(res.botChannel);
+    return res.botChannel;
+  }
+
+  async bindBotChannel(hostId: string, botId: string, channelKey: string, binding: BotChannelBindingPatch): Promise<BotView> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.bindBotChannel(botId, channelKey, binding));
+    if (res.botChanged === undefined) throw new Error('Missing bot in response');
+    this.upsertBot(res.botChanged);
+    return res.botChanged;
+  }
+
+  async testBotChannel(hostId: string, channelKey: string): Promise<BotChannelTestResult> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.testBotChannel(channelKey));
+    return res.botChannelTest ?? { ok: false, error: 'Missing test result' };
+  }
+
+  async startBotChannelPairing(hostId: string, channelKey: string): Promise<BotPairingCode> {
+    const client = this.requireBotClient(hostId);
+    const res = await client.call(client.wire.startBotChannelPairing(channelKey));
+    if (res.botPairingCode === undefined) throw new Error('Missing pairing code');
+    const existing = this.botChannels.find((c: BotChannelView): boolean =>
+      c.hostId === hostId && c.channelKey === channelKey);
+    if (existing !== undefined) {
+      const updated: BotChannelView = {
+        hostId: existing.hostId,
+        channelKey: existing.channelKey,
+        pluginId: existing.pluginId,
+        pluginName: existing.pluginName,
+        pluginTitle: existing.pluginTitle,
+        pluginIcon: existing.pluginIcon,
+        channelId: existing.channelId,
+        title: existing.title,
+        description: existing.description,
+        shortLabel: existing.shortLabel,
+        capabilities: existing.capabilities,
+        howToAsk: existing.howToAsk,
+        missingRequiredSettings: existing.missingRequiredSettings,
+        config: existing.config,
+        state: existing.state,
+        detail: existing.detail,
+        connectedAt: existing.connectedAt,
+        pairingCode: res.botPairingCode,
+      };
+      this.upsertBotChannel(updated);
+    }
+    return res.botPairingCode;
+  }
+
+  loadBotAvatar(hostId: string, botId: string): void {
+    const key = `${hostId}/${botId}`;
+    if (this.botAvatars[key] !== undefined || this.botAvatarPending.has(key)) return;
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return;
+    this.botAvatarPending.add(key);
+    void client.call(client.wire.readBotAvatar(botId)).then((res: LiveSessionUpdate): void => {
+      if (typeof res.botAvatarDataUrl === 'string' && res.botAvatarDataUrl.length > 0) {
+        const next: Record<string, string> = {};
+        for (const k of Object.keys(this.botAvatars)) next[k] = this.botAvatars[k];
+        next[key] = res.botAvatarDataUrl;
+        this.botAvatars = next;
+      }
+    }).catch((): void => {}).finally((): void => {
+      this.botAvatarPending.delete(key);
+    });
+  }
+
+  async listBotRoutines(hostId: string): Promise<BotRoutineSummary[]> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return [];
+    try {
+      const res = await client.call(client.wire.listRoutines());
+      return res.botRoutines ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async toggleBotRoutine(hostId: string, routineId: string, enabled: boolean): Promise<boolean> {
+    const client = this.clients.get(hostId);
+    if (!client || !this.hostOnline(hostId)) return false;
+    try {
+      await client.call(client.wire.updateRoutineEnabled(routineId, enabled));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  refreshPendingBotAsks(items: WaitingBotWorkItem[]): void {
+    for (const item of items) {
+      if (item.sessionId === undefined || item.fullSessionId === undefined) continue;
+      const fullId = item.fullSessionId;
+      const cached = this.threads[fullId];
+      if (cached !== undefined) {
+        const ask = extractPendingAsk(item.targetHostId, item.sessionId, cached);
+        if (ask !== null) {
+          this.setPendingBotAsk(fullId, ask);
+        }
+      }
+      if (this.botAskPending.has(fullId)) continue;
+      const client = this.clients.get(item.targetHostId);
+      if (!client || !this.hostOnline(item.targetHostId)) continue;
+      this.botAskPending.add(fullId);
+      const rawSid = item.sessionId;
+      const hostId = item.targetHostId;
+      void client.call(client.wire.snapshotSession(rawSid)).then((res: LiveSessionUpdate): void => {
+        if (res.thread !== undefined) {
+          const ask = extractPendingAsk(hostId, rawSid, res.thread);
+          if (ask !== null) this.setPendingBotAsk(fullId, ask);
+          else this.clearPendingBotAsk(fullId);
+        }
+      }).catch((): void => {}).finally((): void => {
+        this.botAskPending.delete(fullId);
+      });
+    }
+  }
+
+  private setPendingBotAsk(fullId: string, ask: PendingBotAsk): void {
+    const existing = this.botPendingAsks[fullId];
+    if (existing !== undefined && existing.requestId === ask.requestId && existing.headline === ask.headline) return;
+    const next: Record<string, PendingBotAsk> = {};
+    for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];
+    next[fullId] = ask;
+    this.botPendingAsks = next;
+  }
+
+  private clearPendingBotAsk(fullId: string): void {
+    if (this.botPendingAsks[fullId] === undefined) return;
+    const next: Record<string, PendingBotAsk> = {};
+    for (const k of Object.keys(this.botPendingAsks)) {
+      if (k !== fullId) next[k] = this.botPendingAsks[k];
+    }
+    this.botPendingAsks = next;
+  }
+
+  async answerPendingBotAsk(ask: PendingBotAsk, approve: boolean): Promise<void> {
+    if (ask.kind === 'permission') {
+      const optionId = approve ? ask.approveOptionId : ask.declineOptionId;
+      if (optionId === undefined) return;
+      await this.resolvePermission(ask.fullSessionId, ask.requestId, optionId);
+      this.clearPendingBotAsk(ask.fullSessionId);
+    } else if (ask.kind === 'bot_change') {
+      await this.answerBotChange(
+        ask.fullSessionId,
+        ask.requestId,
+        approve ? 'confirm' : 'decline',
+        ask.botChange?.bot.keepSessions,
+      );
+      this.clearPendingBotAsk(ask.fullSessionId);
+    }
+  }
+
   findSession(sessionId: string): SessionSummary | undefined {
     for (let i = 0; i < this.sessions.length; i++) {
       if (this.sessions[i].id === sessionId) {
         return this.sessions[i];
+      }
+    }
+    for (let i = 0; i < this.botSessions.length; i++) {
+      if (this.botSessions[i].id === sessionId) {
+        return this.botSessions[i];
       }
     }
     return undefined;
@@ -498,14 +1036,26 @@ export class AppStore {
   private syncSelection(): void {
     const id = this.activeSessionId;
     this.activeSummary = id === null ? undefined : this.findSession(id);
-    this.activeHost = this.hosts.find((host: HostSummary): boolean => host.id === this.activeSummary?.hostId);
+    const hostId = this.activeSummary?.hostId ??
+      (id !== null && id.indexOf('/') > 0 ? id.substring(0, id.indexOf('/')) : undefined);
+    this.activeHost = hostId === undefined ? undefined : this.hosts.find((host: HostSummary): boolean => host.id === hostId);
   }
 
   private target(sessionId: string): LiveSessionTarget | undefined {
     const session = this.findSession(sessionId);
-    if (session === undefined) return undefined;
-    const client = this.clients.get(session.hostId);
-    return client === undefined ? undefined : { client, id: sessionId.substring(session.hostId.length + 1) };
+    if (session !== undefined) {
+      const client = this.clients.get(session.hostId);
+      return client === undefined ? undefined : { client, id: sessionId.substring(session.hostId.length + 1) };
+    }
+    const slash = sessionId.indexOf('/');
+    if (slash > 0) {
+      const hostId = sessionId.substring(0, slash);
+      const client = this.clients.get(hostId);
+      if (client !== undefined) {
+        return { client, id: sessionId.substring(slash + 1) };
+      }
+    }
+    return undefined;
   }
 
   private clearIssue(id: string): void {
@@ -1042,6 +1592,9 @@ export class AppStore {
       savedAt: Date.now(),
       sessions: this.sessions.filter((s: SessionSummary): boolean => s.hostId === hostId),
       artifacts: this.artifacts.filter(a => a.hostId === hostId),
+      bots: this.bots.filter((b: BotView): boolean => b.hostId === hostId),
+      botRequests: this.botRequests.filter((r: BotRequest): boolean => r.hostId === hostId),
+      botChannels: this.botChannels.filter((c: BotChannelView): boolean => c.hostId === hostId),
     }));
   }
 
@@ -1060,6 +1613,20 @@ export class AppStore {
       this.publishedArtifacts = marks;
     }
     if (update.artifactsChanged && this.libraryVisible) void this.refreshArtifacts(hostId);
+    if (update.botChanged !== undefined) this.upsertBot(update.botChanged);
+    if (update.botRemovedId !== undefined) this.removeBotLocal(hostId, update.botRemovedId);
+    if (update.botRequest !== undefined) this.upsertBotRequest(update.botRequest);
+    if (update.botChannels !== undefined) {
+      this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId)
+        .concat(update.botChannels);
+      this.saveListsToCache(hostId);
+    }
+    if (update.botSessions !== undefined) {
+      this.botSessions = this.botSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId)
+        .concat(update.botSessions.map((s: SessionSummary): SessionSummary =>
+          withSessionChanges(s, { id: hostId + '/' + s.id })));
+      this.syncSelection();
+    }
     if (update.sessions) {
       this.sessions = this.sessions.filter((s: SessionSummary) => s.hostId !== hostId)
         .concat(update.sessions.map((s: SessionSummary) =>
@@ -1605,15 +2172,28 @@ export class AppStore {
       }
     }
     if (!resumed || (!wasOnline && !this.listRequests.has(host.id))) void this.loadHostList(host.id, client);
+    void this.refreshBots(host.id);
   }
 
   // The host's sessions as this device saved them while it was connected, shown until the live
   // list lands; a live update for the host always replaces them wholesale.
   private restoreCachedLists(hostId: string): void {
     const cached = this.deviceCache?.lists(hostId);
-    if (cached === undefined || this.sessions.some((s: SessionSummary): boolean => s.hostId === hostId)) return;
-    this.sessions = this.sessions.concat(cached.sessions);
+    if (cached === undefined) return;
+    if (!this.sessions.some((s: SessionSummary): boolean => s.hostId === hostId)) {
+      this.sessions = this.sessions.concat(cached.sessions);
+    }
     if (cached.artifacts) this.artifacts = this.artifacts.filter(a => a.hostId !== hostId).concat(cached.artifacts);
+    if (cached.bots && !this.bots.some((b: BotView): boolean => b.hostId === hostId)) {
+      this.bots = sortBotsHomeOrder(this.bots.concat(cached.bots));
+    }
+    if (cached.botRequests && !this.botRequests.some((r: BotRequest): boolean => r.hostId === hostId)) {
+      this.botRequests = this.botRequests.concat(cached.botRequests)
+        .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
+    }
+    if (cached.botChannels && !this.botChannels.some((c: BotChannelView): boolean => c.hostId === hostId)) {
+      this.botChannels = this.botChannels.concat(cached.botChannels);
+    }
     this.syncSelection();
   }
 
@@ -1753,6 +2333,10 @@ export class AppStore {
     if (this.activeSessionId?.startsWith(hostId + '/')) { this.closeSession(); }
     this.hosts = this.hosts.filter((h) => h.id !== hostId);
     this.sessions = this.sessions.filter((s) => s.hostId !== hostId);
+    this.bots = this.bots.filter((b: BotView): boolean => b.hostId !== hostId);
+    this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== hostId);
+    this.botChannels = this.botChannels.filter((c: BotChannelView): boolean => c.hostId !== hostId);
+    this.botSessions = this.botSessions.filter((s: SessionSummary): boolean => s.hostId !== hostId);
     this.syncSelection();
     if (this.selectedHostId === hostId) {
       this.selectedHostId = null;

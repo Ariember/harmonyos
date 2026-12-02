@@ -52,4 +52,72 @@ export const SESSION_ICON_PATHS: Map<string, IconPathData[]> = new Map<string, I
     { d: 'M6 16H3', strokeWidth: 1.5, filled: false },
     { d: 'M12.5 13.5L16 10', strokeWidth: 1.5, filled: false },
   ]],
+  ['bolt', [
+    { d: 'M13 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13 2Z', strokeWidth: 1.6, filled: false },
+  ]],
+  ['pause', [
+    { d: 'M7 5H10V19H7V5Z', strokeWidth: 1.6, filled: false },
+    { d: 'M14 5H17V19H14V5Z', strokeWidth: 1.6, filled: false },
+  ]],
+  ['play', [
+    { d: 'M7 4.5L19 12L7 19.5V4.5Z', strokeWidth: 1.6, filled: false },
+  ]],
+  ['panel', [
+    { d: 'M4 5C4 3.89543 4.89543 3 6 3H18C19.1046 3 20 3.89543 20 5V19C20 20.1046 19.1046 21 18 21H6C4.89543 21 4 20.1046 4 19V5Z', strokeWidth: 1.5, filled: false },
+    { d: 'M14.5 3V21', strokeWidth: 1.5, filled: false },
+  ]],
+  ['copy', [
+    { d: 'M9 9H19C20.1046 9 21 9.89543 21 11V19C21 20.1046 20.1046 21 19 21H11C9.89543 21 9 20.1046 9 19V9Z', strokeWidth: 1.5, filled: false },
+    { d: 'M5 15H4C3.44772 15 3 14.5523 3 14V5C3 3.89543 3.89543 3 5 3H14C14.5523 3 15 3.44772 15 4V5', strokeWidth: 1.5, filled: false },
+  ]],
+  ['key', [
+    { d: 'M8.5 15.5A4.5 4.5 0 1 0 8.5 6.5A4.5 4.5 0 1 0 8.5 15.5Z', strokeWidth: 1.6, filled: false },
+    { d: 'M12.5 11H21M18 11V14.5M15 11V13.5', strokeWidth: 1.6, filled: false },
+  ]],
+  ['archive', [
+    { d: 'M3 5H21V9H3V5Z', strokeWidth: 1.5, filled: false },
+    { d: 'M5 9V19C5 20.1046 5.89543 21 7 21H17C18.1046 21 19 20.1046 19 19V9', strokeWidth: 1.5, filled: false },
+    { d: 'M9.5 13.5H14.5', strokeWidth: 1.5, filled: false },
+  ]],
+  ['unlink', [
+    { d: 'M10 13.5L8.5 15C7.11929 16.3807 7.11929 18.6193 8.5 20C9.88071 21.3807 12.1193 21.3807 13.5 20L15 18.5', strokeWidth: 1.6, filled: false },
+    { d: 'M14 10.5L15.5 9C16.8807 7.61929 16.8807 5.38071 15.5 4C14.1193 2.61929 11.8807 2.61929 10.5 4L9 5.5', strokeWidth: 1.6, filled: false },
+    { d: 'M4 4L20 20', strokeWidth: 1.6, filled: false },
+  ]],
+  ['at', [
+    { d: 'M16 12A4 4 0 1 1 12 8A4 4 0 0 1 16 12ZM16 12V13.5A2.5 2.5 0 0 0 21 13.5V12A9 9 0 1 0 15.5 20.3', strokeWidth: 1.6, filled: false },
+  ]],
+  ['server', [
+    { d: 'M4 5C4 3.89543 4.89543 3 6 3H18C19.1046 3 20 3.89543 20 5V9C20 10.1046 19.1046 11 18 11H6C4.89543 11 4 10.1046 4 9V5Z', strokeWidth: 1.5, filled: false },
+    { d: 'M4 15C4 13.8954 4.89543 13 6 13H18C19.1046 13 20 13.8954 20 15V19C20 20.1046 19.1046 21 18 21H6C4.89543 21 4 20.1046 4 19V15Z', strokeWidth: 1.5, filled: false },
+    { d: 'M7.5 7H7.51M7.5 17H7.51', strokeWidth: 2, filled: false },
+  ]],
+  ['wifi-off', [
+    { d: 'M3 3L21 21', strokeWidth: 1.6, filled: false },
+    { d: 'M8.5 16.5C10.433 14.8 13.567 14.8 15.5 16.5', strokeWidth: 1.6, filled: false },
+    { d: 'M5 12.5C7.1 10.7 9.6 9.9 12 10', strokeWidth: 1.6, filled: false },
+    { d: 'M12 19.5H12.01', strokeWidth: 2.2, filled: false },
+  ]],
+  ['x-circle', [
+    { d: 'M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12Z', strokeWidth: 1.5, filled: false },
+    { d: 'M15 9L9 15M9 9L15 15', strokeWidth: 1.5, filled: false },
+  ]],
+  ['file', [
+    { d: 'M14 3H7C5.89543 3 5 3.89543 5 5V19C5 20.1046 5.89543 21 7 21H17C18.1046 21 19 20.1046 19 19V8L14 3Z', strokeWidth: 1.5, filled: false },
+    { d: 'M14 3V8H19', strokeWidth: 1.5, filled: false },
+  ]],
+  ['refresh', [
+    { d: 'M20 11A8 8 0 1 0 18.3 16.5', strokeWidth: 1.6, filled: false },
+    { d: 'M20 4V11H13', strokeWidth: 1.6, filled: false },
+  ]],
+  ['stop-circle', [
+    { d: 'M22 12C22 6.47715 17.5228 2 12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12Z', strokeWidth: 1.5, filled: false },
+    { d: 'M9 9H15V15H9V9Z', strokeWidth: 1.5, filled: false },
+  ]],
+  ['up-down', [
+    { d: 'M8 9L12 5L16 9M8 15L12 19L16 15', strokeWidth: 1.6, filled: false },
+  ]],
+  ['chevron-left', [
+    { d: 'M15 6C15 6 9 10.4189 9 12C9 13.5812 15 18 15 18', strokeWidth: 1.5, filled: false },
+  ]],
 ]);

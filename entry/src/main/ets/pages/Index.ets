@@ -6,7 +6,7 @@
 
 import { ComponentContent, KeyboardAvoidMode, window } from '@kit.ArkUI';
 import { AccountViewState, initialAccountState } from '@kettu/kit';
-import type { BotSummary, HostSummary } from '@kettu/kit';
+import type { HostSummary } from '@kettu/kit';
 import { ACCOUNT_STATE_KEY } from '../state/AccountState';
 import {
   BOTTOM_INSET_KEY,
@@ -23,6 +23,7 @@ import { deviceCache } from '../state/DeviceCacheStore';
 import { MONO_FONT_FAMILY, SERIF_FONT_FAMILY } from '../theme/Typography';
 import { resolvePalette, ThemePalette } from '../theme/Palette';
 import { KettuStrings, stringsFor } from '../theme/Strings';
+import { botStrings } from '../theme/BotStrings';
 import {
   DividerShowType, HdsBarStyle, HdsNavigation, HdsNavigationTitleMode, HdsTabs, HdsTabsController,
   TextStyleMode,
@@ -31,6 +32,7 @@ import { GLASS_MATERIAL } from '../components/PageTitleBar';
 import { KettuIcon } from '../components/KettuIcon';
 import { LaunchSplash } from '../components/LaunchSplash';
 import { ArtifactsTabView } from './ArtifactsTabView';
+import { BotChatPage } from './BotChatPage';
 import { BotsTabView } from './BotsTabView';
 import { HomeSessionsTab } from './HomeSessionsTab';
 import { HostsView } from './HostsView';
@@ -44,7 +46,7 @@ import { GlobalSearchPage } from './GlobalSearchPage';
 import { SearchMarketplace } from './SearchMarketplace';
 import { WelcomeView } from './WelcomeView';
 
-type OverlayRoute = 'none' | 'session' | 'hosts' | 'settings' | 'create' | 'overview' | 'search' | 'market';
+type OverlayRoute = 'none' | 'session' | 'bot' | 'hosts' | 'settings' | 'create' | 'overview' | 'search' | 'market';
 
 interface DockTab {
   index: number;
@@ -92,8 +94,12 @@ struct Index {
   @State overlayRoute: OverlayRoute = 'none';
   @State searchEntryId: string = '';
   @State marketHost: string = '';
-  // Session detail reached from the Overview returns there instead of the home shell.
+  // Session detail reached from the Overview or a Bot returns there instead of the home shell.
   @State returnToOverview: boolean = false;
+  @State returnToBot: boolean = false;
+  @State activeBotHostId: string = '';
+  @State activeBotId: string = '';
+  @State botCreateTrigger: number = 0;
   @State viewportWidth: number = 390;
   private tabsController: HdsTabsController = new HdsTabsController();
   @State settingsSubPage: YouSubPage = 'none';
@@ -162,9 +168,19 @@ struct Index {
       this.overlayRoute = 'overview';
       return true;
     }
+    if (this.overlayRoute === 'session' && this.returnToBot) {
+      this.returnToBot = false;
+      this.store.closeSession();
+      this.overlayRoute = 'bot';
+      return true;
+    }
     if (this.overlayRoute !== 'none') {
       if (this.overlayRoute === 'session') {
         this.store.closeSession();
+      } else if (this.overlayRoute === 'bot') {
+        this.store.closeSession();
+        this.activeBotHostId = '';
+        this.activeBotId = '';
       }
       this.overlayRoute = 'none';
       return true;
@@ -190,6 +206,50 @@ struct Index {
   private openSettings(): void {
     this.settingsSubPage = 'none';
     this.overlayRoute = 'settings';
+  }
+
+  private openBot(hostId: string, botId: string): void {
+    this.searchEntryId = '';
+    this.returnToOverview = false;
+    this.returnToBot = false;
+    this.activeBotHostId = hostId;
+    this.activeBotId = botId;
+    const bot = this.store.botById(hostId, botId);
+    if (bot !== undefined && bot.mainSessionId !== undefined && bot.mainSessionId.length > 0) {
+      void this.store.openSession(`${hostId}/${bot.mainSessionId}`);
+    } else {
+      this.store.closeSession();
+    }
+    if (!this.isSplitLayout()) {
+      this.overlayRoute = 'bot';
+    }
+  }
+
+  private openSessionFromBot(fullSessionId: string): void {
+    this.searchEntryId = '';
+    void this.store.openSession(fullSessionId);
+    if (this.isSplitLayout()) {
+      this.returnToBot = true;
+      this.overlayRoute = 'none';
+    } else {
+      this.returnToBot = true;
+      this.overlayRoute = 'session';
+    }
+  }
+
+  private openStandaloneSession(sessionId: string): void {
+    this.searchEntryId = '';
+    this.activeBotHostId = '';
+    this.activeBotId = '';
+    this.returnToBot = false;
+    void this.store.openSession(sessionId);
+    if (!this.isSplitLayout()) {
+      this.overlayRoute = 'session';
+    }
+  }
+
+  private hasConnectedHost(): boolean {
+    return this.store.hosts.some((h: HostSummary) => this.store.isHostConnected(h.id));
   }
 
   private dockTabs(): DockTab[] {
@@ -273,6 +333,9 @@ struct Index {
           onCancel: () => { this.overlayRoute = 'none'; },
           onSession: (id: string, entryId: string) => {
             this.searchEntryId = entryId;
+            this.activeBotHostId = '';
+            this.activeBotId = '';
+            this.returnToBot = false;
             void this.store.openSession(id);
             this.overlayRoute = this.isSplitLayout() ? 'none' : 'session';
           },
@@ -293,6 +356,9 @@ struct Index {
           onBack: () => { this.overlayRoute = 'none'; },
           onCreated: (id: string) => {
             this.searchEntryId = '';
+            this.activeBotHostId = '';
+            this.activeBotId = '';
+            this.returnToBot = false;
             this.store.openSession(id);
             this.overlayRoute = this.isSplitLayout() ? 'none' : 'session';
           },
@@ -318,6 +384,9 @@ struct Index {
           },
           onOpenSession: (sessionId: string) => {
             this.searchEntryId = '';
+            this.activeBotHostId = '';
+            this.activeBotId = '';
+            this.returnToBot = false;
             void this.store.openSession(sessionId);
             if (this.isSplitLayout()) {
               this.overlayRoute = 'none';
@@ -344,6 +413,40 @@ struct Index {
             this.store.openPairingSheet();
           },
         });
+      } else if (!this.isSplitLayout() && this.overlayRoute === 'bot' && this.activeBotId.length > 0) {
+        BotChatPage({
+          store: this.store,
+          hostId: this.activeBotHostId,
+          botId: this.activeBotId,
+          palette: this.palette(),
+          strings: this.strings(),
+          showBackButton: true,
+          isDark: this.isDark(),
+          topInset: this.topInset,
+          onBack: () => {
+            this.store.closeSession();
+            this.activeBotHostId = '';
+            this.activeBotId = '';
+            this.overlayRoute = 'none';
+          },
+          onOpenSession: (fullSessionId: string) => {
+            this.openSessionFromBot(fullSessionId);
+          },
+          onOpenBot: (hostId: string, botId: string) => {
+            this.openBot(hostId, botId);
+          },
+          onOpenUsage: (hostId: string) => {
+            this.store.closeSession();
+            this.activeBotHostId = '';
+            this.activeBotId = '';
+            this.returnToBot = false;
+            this.overlayRoute = 'none';
+            this.store.selectedHostId = hostId;
+            this.currentTab = 3;
+            this.tabsController.changeIndex(3);
+            this.store.updateUsageHosts();
+          },
+        });
       } else if (!this.isSplitLayout() && this.overlayRoute === 'session' && this.store.activeSessionId !== null) {
         SessionDetailPage({
           store: this.store,
@@ -359,13 +462,23 @@ struct Index {
             if (this.returnToOverview) {
               this.returnToOverview = false;
               this.overlayRoute = 'overview';
+            } else if (this.returnToBot) {
+              this.returnToBot = false;
+              this.overlayRoute = 'bot';
             } else {
               this.overlayRoute = 'none';
             }
           },
+          onOpenSession: (fullSessionId: string) => {
+            this.openStandaloneSession(fullSessionId);
+          },
+          onOpenBot: (hostId: string, botId: string) => {
+            this.openBot(hostId, botId);
+          },
           onOpenUsage: (hostId: string) => {
             this.store.closeSession();
             this.returnToOverview = false;
+            this.returnToBot = false;
             this.overlayRoute = 'none';
             this.store.selectedHostId = hostId;
             this.currentTab = 3;
@@ -383,16 +496,56 @@ struct Index {
           .border({ width: { right: 1 }, color: this.palette().lineSubtle });
 
           Column() {
-            if (this.store.activeSessionId !== null) {
+            if (this.activeBotId.length > 0 && !this.returnToBot) {
+              BotChatPage({
+                store: this.store,
+                hostId: this.activeBotHostId,
+                botId: this.activeBotId,
+                palette: this.palette(),
+                strings: this.strings(),
+                showBackButton: false,
+                isDark: this.isDark(),
+                topInset: this.topInset,
+                onOpenSession: (fullSessionId: string) => {
+                  this.openSessionFromBot(fullSessionId);
+                },
+                onOpenBot: (hostId: string, botId: string) => {
+                  this.openBot(hostId, botId);
+                },
+                onOpenUsage: (hostId: string) => {
+                  this.store.selectedHostId = hostId;
+                  this.currentTab = 3;
+                  this.tabsController.changeIndex(3);
+                  this.store.updateUsageHosts();
+                },
+              });
+            } else if (this.store.activeSessionId !== null) {
               SessionDetailPage({
                 store: this.store,
                 sessionId: this.store.activeSessionId,
                 searchEntryId: this.searchEntryId,
                 palette: this.palette(),
                 strings: this.strings(),
-                showBackButton: false,
+                showBackButton: this.returnToBot,
                 isDark: this.isDark(),
                 topInset: this.topInset,
+                onBack: () => {
+                  if (this.returnToBot && this.activeBotId.length > 0) {
+                    this.returnToBot = false;
+                    const bot = this.store.botById(this.activeBotHostId, this.activeBotId);
+                    if (bot !== undefined && bot.mainSessionId !== undefined && bot.mainSessionId.length > 0) {
+                      void this.store.openSession(`${this.activeBotHostId}/${bot.mainSessionId}`);
+                    } else {
+                      this.store.closeSession();
+                    }
+                  }
+                },
+                onOpenSession: (fullSessionId: string) => {
+                  this.openStandaloneSession(fullSessionId);
+                },
+                onOpenBot: (hostId: string, botId: string) => {
+                  this.openBot(hostId, botId);
+                },
                 onOpenUsage: (hostId: string) => {
                   this.store.selectedHostId = hostId;
                   this.currentTab = 3;
@@ -476,7 +629,9 @@ struct Index {
   private MainTabs() {
     WithTheme({ colorMode: this.isDark() ? ThemeColorMode.DARK : ThemeColorMode.LIGHT }) {
       Column() {
-        if (this.currentTab === 2) {
+        if (this.currentTab === 1) {
+          this.BotsTopBar();
+        } else if (this.currentTab === 2) {
           this.ArtifactsTopBar();
         } else if (this.currentTab === 3) {
           this.UsageTopBar();
@@ -493,18 +648,18 @@ struct Index {
                 isDark: this.isDark(),
                 bottomSpace: this.dockSpace(),
                 onSelectSession: (sessionId: string) => {
-                  this.searchEntryId = '';
-                  this.store.openSession(sessionId);
-                  if (!this.isSplitLayout()) {
-                    this.overlayRoute = 'session';
-                  }
+                  this.openStandaloneSession(sessionId);
                 },
                 onAddComputer: () => {
                   this.store.openPairingSheet();
                 },
                 onOpenBots: () => {
                   this.currentTab = 1;
+                  this.tabsController.changeIndex(1);
                   this.setDockExpanded(true);
+                },
+                onOpenBot: (hostId: string, botId: string) => {
+                  this.openBot(hostId, botId);
                 },
                 onDockScroll: (delta: number, atTop: boolean) => {
                   this.handleDockScroll(delta, atTop);
@@ -518,7 +673,15 @@ struct Index {
                 store: this.store,
                 palette: this.palette(),
                 strings: this.strings(),
+                isDark: this.isDark(),
                 bottomSpace: this.dockSpace(),
+                createTrigger: this.botCreateTrigger,
+                onOpenBot: (hostId: string, botId: string) => {
+                  this.openBot(hostId, botId);
+                },
+                onOpenSession: (fullSessionId: string) => {
+                  this.openStandaloneSession(fullSessionId);
+                },
                 onDockScroll: (delta: number, atTop: boolean) => {
                   this.handleDockScroll(delta, atTop);
                 },
@@ -692,6 +855,62 @@ struct Index {
   }
 
   @Builder
+  private BotsTopBar() {
+    HdsNavigation() {}
+      .height(56)
+      .width('100%')
+      .mode(NavigationMode.Stack)
+      .titleMode(HdsNavigationTitleMode.MINI)
+      .hideBackButton(false)
+      .withTheme({ enableThemeColorMode: true })
+      .titleBar({
+        avoidLayoutSafeArea: false,
+        enableComponentSafeArea: false,
+        content: {
+          backIcon: {
+            icon: $r('sys.symbol.person'),
+            label: this.strings().navAccount,
+            action: () => this.openSettings(),
+          },
+          subIcon: {
+            content: {
+              label: this.scopeLabel(),
+              type: TextStyleMode.NORMAL,
+              componentId: 'hostScope',
+              action: () => this.openHostMenu(),
+            },
+          },
+          menu: {
+            value: [{
+              content: {
+                icon: $r('sys.symbol.square_grid_2x2'),
+                label: this.strings().navOverview,
+                action: () => { this.overlayRoute = 'overview'; },
+              },
+              badge: this.store.needsYouTotal > 0 ? { count: this.store.needsYouTotal } : undefined,
+            }, {
+              content: {
+                icon: $r('sys.symbol.plus'),
+                label: botStrings(this.strings().language).newBot,
+                isEnabled: this.hasConnectedHost(),
+                action: () => {
+                  if (this.hasConnectedHost()) {
+                    this.botCreateTrigger++;
+                  }
+                },
+              },
+            }],
+          },
+          divider: { showType: DividerShowType.OFF },
+        },
+        style: {
+          systemMaterialEffect: GLASS_MATERIAL,
+          originalStyle: { contentStyle: { subIconStyle: { textColor: this.palette().ink } } },
+        },
+      });
+  }
+
+  @Builder
   private ArtifactsTopBar() {
     Row({ space: 10 }) {
       Stack() {
@@ -803,7 +1022,7 @@ struct Index {
           tint: this.currentTab === tab.index ? this.palette().ink : this.palette().ink3,
         });
         if ((tab.index === 0 && this.store.needsYouTotal > 0) ||
-          (tab.index === 1 && this.store.bots.some((b: BotSummary) => b.status === 'needs_you'))) {
+          (tab.index === 1 && this.store.botNeedsYouTotal > 0)) {
           Column()
             .width(8)
             .height(8)
