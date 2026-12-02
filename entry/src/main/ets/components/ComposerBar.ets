@@ -461,25 +461,16 @@ export struct ComposerBar {
                     strokeWidth: 2.5,
                     palette: this.palette,
                   });
-                  Row({ space: 3 }) {
-                    if (this.limitLabel.length > 0) {
-                      Text(this.limitLabel)
-                        .fontSize(scaledFont(12.5, this.textSizeIndex))
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.palette.faint)
-                        .maxLines(1);
-                    }
-                    Text(`${this.limitPercent}%`)
-                      .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor(this.palette.ink2)
-                      .maxLines(1);
-                  }
+                  Text(`${this.limitPercent}%`)
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink2)
+                    .maxLines(1);
                 }
                 .constraintSize({ minHeight: 34 })
                 .alignItems(VerticalAlign.Center)
                 .accessibilityGroup(true)
-                .accessibilityText(`${this.limitLabel} ${this.limitPercent}%`)
+                .accessibilityText(this.limitLabel.length > 0 ? `${this.limitLabel} ${this.limitPercent}%` : `${this.limitPercent}%`)
                 .onClick(() => this.onOpenInfo());
               }
               if (this.hasContext()) {
