@@ -486,3 +486,65 @@ test('restoring a failed send alongside newer attachments keeps every tile and e
   assert.equal(await f.store.sendMessage(f.id, ''), true);
   assert.equal(f.calls.at(-1).params.content.length, 20);
 });
+
+test('heldOutside and auth_required block sending, pause held delivery, and resume when cleared', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [label, blocked, cleared] of [
+    ['heldOutside', { heldOutside: true }, { heldOutside: false }],
+    ['auth_required', { status: 'auth_required' }, { status: 'ready' }],
+  ]) {
+    const f = setup(t, 'ready', [{ id: 'a1', kind: 'agent', markdown: 'Transcript retained' }],
+      new Map([['host/session', { text: '', held: [{ id: 'h1', text: 'Queued while blocked', createdAt: 1 }] }]]));
+    f.store.updateDraft(f.id, f.store.loadDraft(f.id));
+    assert.equal(f.store.canSend(f.id), true, label + ' starts sendable');
+
+    const blockUpdate = f.wire.receive({
+      type: 'event',
+      event: { type: 'session.patches', batch: { sessionId: 'session', seq: 1, patches: [{ op: 'session.update', changes: blocked }] } },
+    });
+    f.store.receiveUpdate('host', blockUpdate);
+    assert.equal(f.store.canSend(f.id), false, label + ' blocks sending');
+    assert.equal(f.store.activeThread.entries[0].text, 'Transcript retained');
+    assert.equal(await f.store.sendMessage(f.id, 'Blocked message'), false);
+    await f.store.flushHeld(f.id);
+    assert.equal(f.calls.length, 0, label + ' pauses held-message flush');
+
+    const clearUpdate = f.wire.receive({
+      type: 'event',
+      event: { type: 'session.patches', batch: { sessionId: 'session', seq: 2, patches: [{ op: 'session.update', changes: cleared }] } },
+    });
+    f.store.receiveUpdate('host', clearUpdate);
+    assert.equal(f.store.canSend(f.id), true, label + ' restores sending');
+    assert.equal(f.store.activeThread.entries[0].text, 'Transcript retained');
+    t.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.calls.map(r => r.method), ['sessions.queue'], label + ' resumes held delivery');
+    assert.deepEqual(f.calls[0].params.content, [{ type: 'text', text: 'Queued while blocked' }]);
+  }
+});
+
+test('offline host blocks sending while preserving history and reconnecting restores it', t => {
+  const f = setup(t, 'ready', [{ id: 'a1', kind: 'agent', markdown: 'Saved reply' }]);
+  f.store.hosts[0] = { ...f.store.hosts[0], signal: 'offline', connection: 'offline' };
+  f.store.syncSelection();
+  assert.equal(f.store.canSend(f.id), false);
+  assert.equal(f.store.activeThread.entries[0].text, 'Saved reply');
+
+  f.store.hosts[0] = { ...f.store.hosts[0], signal: 'connected', connection: 'direct' };
+  f.store.syncSelection();
+  assert.equal(f.store.canSend(f.id), true);
+});
+
+test('SessionStrings defines localized input-unavailable guidance for EN and ZH', () => {
+  const stringsSource = stripTypeScriptTypes(readFileSync(new URL('../main/ets/theme/SessionStrings.ets', import.meta.url), 'utf8'))
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+  const sessionStrings = new Function(stringsSource + '\nreturn sessionStrings;')();
+  for (const lang of ['en', 'zh']) {
+    const s = sessionStrings(lang);
+    assert.ok(s.away.includes('{host}'));
+    assert.ok(s.terminalHeld.includes('/exit'));
+    assert.ok(s.signInTitle.includes('{agent}'));
+    assert.ok(s.signInHistory.length > 0);
+    assert.ok(s.signInOnHost.includes('{host}') && s.signInOnHost.includes('{agent}'));
+  }
+});
