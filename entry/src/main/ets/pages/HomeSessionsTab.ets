@@ -2,14 +2,14 @@
 // Needs you / Running / Recent groups with sticky section headers. Scrolling reports to the shell
 // so the floating dock can fold away while reading and come back at the top.
 
-import { groupInboxSessions } from '@kettu/kit';
-import type { BotView, HostSummary, SessionSummary } from '@kettu/kit';
+import { buildHomeGroups } from '@kettu/kit';
+import type { BotView, HomeGroups, HomeNode, HostSummary } from '@kettu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { KettuType, scaledFont } from '../theme/Typography';
-import { AgentBubble } from '../components/AgentMark';
 import { BotCompactRow } from '../components/BotCompactRow';
+import { HomeSessionNodeCard, HomeTaskNodeCard, homeNodeKey } from '../components/HomeTreeRows';
 import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
 
@@ -71,7 +71,34 @@ export struct HomeSessionsTab {
   onOpenBot: (hostId: string, botId: string) => void = () => {};
   // delta > 0 scrolls toward later rows; atTop is true once the list is back at its start.
   onDockScroll: (delta: number, atTop: boolean) => void = () => {};
+  @State private nowMs: number = Date.now();
   private scroller: ListScroller = new ListScroller();
+  private tickTimer: number = -1;
+
+  aboutToAppear(): void {
+    this.tickTimer = setInterval((): void => {
+      const grouped = this.homeGroups();
+      if (grouped.running.length > 0 || grouped.needsYou.length > 0) {
+        this.nowMs = Date.now();
+      }
+    }, 1000);
+  }
+
+  aboutToDisappear(): void {
+    if (this.tickTimer >= 0) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = -1;
+    }
+  }
+
+  private homeGroups(): HomeGroups {
+    return buildHomeGroups(
+      this.store.sessions.concat(this.store.subSessions),
+      this.store.tasks,
+      this.store.taskSessions,
+      this.store.selectedHostId
+    );
+  }
 
   private filteredHost(): HostSummary | undefined {
     const id = this.store.selectedHostId;
@@ -88,18 +115,24 @@ export struct HomeSessionsTab {
     if (this.store.hosts.length === 0) {
       return strings.homeNoComputers;
     }
-    const grouped = groupInboxSessions(this.store.sessions, this.store.selectedHostId, '', this.store.subSessionIndex());
+    const grouped = this.homeGroups();
     if (grouped.needsYou.length + grouped.running.length + grouped.recent.length === 0) {
       return strings.homeNoSessions;
     }
     const parts: string[] = [];
     if (grouped.needsYou.length > 0) {
-      parts.push(fmt(strings.homeNeedYou, grouped.needsYou.length));
+      parts.push(fmt(strings.homeNeedYou, grouped.totalNeedsYou));
     }
     if (grouped.running.length > 0) {
       parts.push(fmt(strings.homeRunning, grouped.running.length));
     }
-    const ready = grouped.recent.filter((s: SessionSummary) => s.unread).length;
+    let ready = 0;
+    for (let i = 0; i < grouped.recent.length; i++) {
+      const n = grouped.recent[i];
+      if ((n.session !== undefined && n.session.unread) || (n.task !== undefined && n.task.unread)) {
+        ready += 1;
+      }
+    }
     if (ready > 0) {
       parts.push(fmt(strings.homeReady, ready));
     }
@@ -297,19 +330,9 @@ export struct HomeSessionsTab {
     return items;
   }
 
-  private groupItems(kind: string): SessionSummary[] {
-    const inbox = groupInboxSessions(this.store.sessions, this.store.selectedHostId, '', this.store.subSessionIndex());
-    return kind === 'needs' ? inbox.needsYou : kind === 'running' ? inbox.running : inbox.recent;
-  }
-
-  private activeSubagentCount(sessionId: string): number {
-    const stats = this.store.subSessionStats(sessionId);
-    return stats !== undefined ? stats.running + stats.waiting : 0;
-  }
-
-  private subSessionStateKey(sessionId: string): string {
-    const stats = this.store.subSessionStats(sessionId);
-    return stats !== undefined ? `${stats.total}:${stats.running}:${stats.waiting}` : '0';
+  private groupNodes(kind: string): HomeNode[] {
+    const grouped = this.homeGroups();
+    return kind === 'needs' ? grouped.needsYou : kind === 'running' ? grouped.running : grouped.recent;
   }
 
   private groupTitle(kind: string): string {
@@ -319,164 +342,37 @@ export struct HomeSessionsTab {
 
   @Builder
   private SessionGroup(kind: string) {
-    if (this.groupItems(kind).length > 0) {
-      ListItemGroup({ header: this.SectionHeader(this.groupTitle(kind), this.groupItems(kind).length, kind) }) {
-        ForEach(this.groupItems(kind), (item: SessionSummary) => {
+    if (this.groupNodes(kind).length > 0) {
+      ListItemGroup({ header: this.SectionHeader(this.groupTitle(kind), this.groupNodes(kind).length, kind) }) {
+        ForEach(this.groupNodes(kind), (node: HomeNode) => {
           ListItem() {
-            this.SessionRow(item);
-          }
-        }, (item: SessionSummary) => `${item.id}-${item.updatedAt}-${item.phase}-${item.unread}-${this.subSessionStateKey(item.id)}`);
-      }
-    }
-  }
-
-  @Builder
-  private LeadingMark(session: SessionSummary) {
-    Stack({ alignContent: Alignment.BottomEnd }) {
-      if (session.phase === 'error') {
-        Stack() {
-          KettuIcon({ icon: 'alert', iconSize: 15, tint: this.palette.dangerStrong });
-        }
-        .width(34)
-        .height(34)
-        .borderRadius(17)
-        .backgroundColor(this.palette.dangerTint);
-      } else {
-        AgentBubble({
-          agentId: session.agentId,
-          agentName: session.agentName,
-          isDark: this.isDark,
-          bubbleColor: this.palette.subtle,
-          ink: this.palette.ink,
-          bubbleSize: 34,
-        });
-      }
-      if (session.phase === 'needs_you' || session.pendingRequestCount > 0 ||
-        (this.store.subSessionStats(session.id)?.waiting ?? 0) > 0) {
-        Column()
-          .width(10)
-          .height(10)
-          .borderRadius(10 / 2)
-          .backgroundColor(this.palette.attDot)
-          .border({ width: 2, color: this.palette.app })
-          .offset({ x: 2, y: 2 });
-      } else if (session.phase === 'running' || (this.store.subSessionStats(session.id)?.running ?? 0) > 0) {
-        // Android TypingDotsCapsule, compact.
-        Row({ space: 2 }) {
-          Column().width(3).height(3).borderRadius(3 / 2).backgroundColor(this.palette.ink2);
-          Column().width(3).height(3).borderRadius(3 / 2).backgroundColor(this.palette.ink2);
-          Column().width(3).height(3).borderRadius(3 / 2).backgroundColor(this.palette.ink2);
-        }
-        .padding({ left: 4, right: 4, top: 3, bottom: 3 })
-        .borderRadius(999)
-        .backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line })
-        .offset({ x: 5, y: 3 });
-      }
-    }
-  }
-
-  @Builder
-  private SessionRow(session: SessionSummary) {
-    Row() {
-      this.LeadingMark(session);
-
-      Column({ space: 4 }) {
-        Row({ space: 6 }) {
-          Text(session.title)
-            .fontSize(scaledFont(16.5, this.store.textSizeIndex))
-            .fontWeight(session.unread ? FontWeight.Bold : FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .wordBreak(WordBreak.BREAK_ALL)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
-          if (this.activeSubagentCount(session.id) > 0) {
-            Row({ space: 3 }) {
-              KettuIcon({ icon: 'bot', iconSize: 12, tint: this.palette.ink3 });
-              Text(`${this.activeSubagentCount(session.id)}`)
-                .fontSize(scaledFont(11.5, this.store.textSizeIndex))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.palette.ink2);
-            }
-            .padding({ left: 5, right: 6, top: 2, bottom: 2 })
-            .borderRadius(999)
-            .backgroundColor(this.palette.subtle);
-          }
-          if (session.pinned === true) {
-            KettuIcon({ icon: 'pin', iconSize: 12, tint: this.palette.faint });
-          }
-          if (session.unread) {
-            Column().width(7).height(7).borderRadius(7 / 2).backgroundColor(this.palette.control);
-          }
-          Text(formatRelativeClock(session.updatedAt, this.strings))
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3)
-            .maxLines(1);
-        }
-        .width('100%');
-
-        if (session.needsYouReason !== undefined && session.needsYouReason.length > 0) {
-          Text(session.needsYouReason)
-            .fontSize(scaledFont(KettuType.facts.size + 0.5, this.store.textSizeIndex))
-            .fontColor(this.palette.att)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-        } else {
-          Row({ space: 10 }) {
-            Row({ space: 4 }) {
-              KettuIcon({
-                icon: session.projectName.length > 0 ? 'folder' : 'chat',
-                iconSize: 13,
-                tint: this.palette.ink3,
+            if (node.kind === 'task') {
+              HomeTaskNodeCard({
+                store: this.store,
+                node,
+                palette: this.palette,
+                strings: this.strings,
+                isDark: this.isDark,
+                nowMs: this.nowMs,
+                onSelectSession: this.onSelectSession,
               });
-              Text(session.projectName.length > 0 ? session.projectName : this.strings.homeNoProject)
-                .fontSize(scaledFont(KettuType.facts.size + 0.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink3)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }
-            .flexShrink(1);
-            if (session.branch !== undefined && session.branch.length > 0) {
-              Row({ space: 3 }) {
-                KettuIcon({ icon: 'branch', iconSize: 13, tint: this.palette.ink3 });
-                Text(session.branch)
-                  .fontSize(scaledFont(KettuType.facts.size + 0.5, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink3)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis });
-              }
-              .flexShrink(1);
-            }
-            if (session.diffStat !== undefined) {
-              Row({ space: 3 }) {
-                Text(`+${session.diffStat.added}`)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.added);
-                Text(`-${session.diffStat.removed}`)
-                  .fontSize(scaledFont(12, this.store.textSizeIndex))
-                  .fontColor(this.palette.removed);
-              }
+            } else {
+              HomeSessionNodeCard({
+                store: this.store,
+                node,
+                palette: this.palette,
+                strings: this.strings,
+                isDark: this.isDark,
+                nowMs: this.nowMs,
+                onSelectSession: this.onSelectSession,
+              });
             }
           }
-          .width('100%');
-        }
+        }, (node: HomeNode) => homeNodeKey(
+          node,
+          node.task !== undefined ? this.store.taskViews[`${node.hostId}/${node.task.id}`] : undefined
+        ));
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-      .margin({ left: 12 });
     }
-    .width('100%')
-    .alignItems(VerticalAlign.Top)
-    .padding({ left: 20, right: 20, top: 11, bottom: 11 })
-    .backgroundColor(this.store.activeSessionId === session.id ? this.palette.selected : this.palette.app)
-    .stateStyles({
-      pressed: {
-        .backgroundColor(this.palette.hover)
-      },
-    })
-    .onClick(() => {
-      this.onSelectSession(session.id);
-    });
   }
 }

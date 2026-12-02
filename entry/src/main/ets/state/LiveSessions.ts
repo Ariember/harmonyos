@@ -6,8 +6,11 @@ import type {
   OutputSpeedSample, OutputSpeedTotals, PermissionOption, PlanStep, PromptCacheDrop, PromptCacheDropReason,
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, SessionCommand, SessionConfig,
   SessionCost, SessionOrigin, SessionPromptCache, SessionStatus, SessionSummary, SessionThread,
-  SessionTokenTotals, SessionUsage, SubagentEntryInfo, ThreadEntry, ToolKind,
+  SessionTokenTotals, SessionUsage, SubagentEntryInfo, TaskSummary, TaskViewSummary, ThreadEntry, ToolKind,
 } from '../../../../../kettu_kit/src/main/ets/index';
+import {
+  parsePullRequestRef, parseSessionTaskRef, parseTaskList, parseTaskSummary, parseTaskView,
+} from './WorkflowProtocol';
 import {
   encodeBotChanges, encodeBotChannelBindingPatch, encodeBotChannelConfigPatch, encodeBotDispatchParams,
   encodeBotDraft, parseAgentStartOptions, parseBotChangeEntry, parseBotChannelTestResult, parseBotChannelView,
@@ -109,6 +112,11 @@ export interface LiveSessionUpdate {
   sessions?: SessionSummary[];
   subSessions?: SessionSummary[];
   botSessions?: SessionSummary[];
+  taskSessions?: SessionSummary[];
+  tasks?: TaskSummary[];
+  taskChanged?: TaskSummary;
+  taskView?: TaskViewSummary;
+  taskRemovedId?: string;
   summary?: SessionSummary;
   thread?: SessionThread;
   agents?: LiveAgent[];
@@ -711,6 +719,9 @@ export class LiveSessions {
   listAgentOptions(): LiveSessionRequest { return this.request('agents.options'); }
 
   // MARK: Bots RPCs (mirroring KettuKit HostClient+Bots.swift)
+  listTasks(): LiveSessionRequest { return this.request('tasks.list'); }
+  getTask(taskId: string): LiveSessionRequest { return this.request('tasks.get', { taskId: identifier(taskId) }); }
+  listTaskSessions(taskId: string): LiveSessionRequest { return this.request('tasks.sessions', { taskId: identifier(taskId) }); }
   listBots(): LiveSessionRequest { return this.request('bots.list'); }
   createBot(draft: BotDraft): LiveSessionRequest { return this.request('bots.create', encodeBotDraft(draft)); }
   updateBot(botId: string, changes: BotChanges): LiveSessionRequest {
@@ -1041,6 +1052,18 @@ export class LiveSessions {
         return { botChannels: channels };
       }
       if (event.type === 'bot.hostOnline') return {};
+      if (event.type === 'task.changed') {
+        const taskView = parseTaskView(event.task, this.hostId, this.hostName);
+        const taskChanged = taskView?.summary ?? parseTaskSummary(event.task, this.hostId, this.hostName);
+        if (taskChanged === undefined) return {};
+        return taskView !== undefined ? { taskChanged, taskView } : { taskChanged };
+      }
+      if (event.type === 'task.removed') {
+        const taskId = text(event.taskId);
+        if (taskId.length === 0) return {};
+        const dropped = this.dropTaskStepSessions((id: string): boolean => id === taskId);
+        return dropped ? { taskRemovedId: taskId, taskSessions: this.partitionedLists().taskSessions } : { taskRemovedId: taskId };
+      }
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         this.applyListEvent(this.summaries, event);
         for (const pending of this.pending.values()) {
@@ -1053,7 +1076,13 @@ export class LiveSessions {
           this.optimistic.delete(removedSessionId);
           this.buffered.delete(removedSessionId);
           const lists = this.partitionedLists();
-          return { sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions, removedSessionId };
+          return {
+            sessions: lists.topLevel,
+            subSessions: lists.subSessions,
+            botSessions: lists.botSessions,
+            taskSessions: lists.taskSessions,
+            removedSessionId,
+          };
         }
         const summary = object(event.summary);
         const current = this.threads.get(identifier(summary.id));
@@ -1065,6 +1094,7 @@ export class LiveSessions {
           sessions: lists.topLevel,
           subSessions: lists.subSessions,
           botSessions: lists.botSessions,
+          taskSessions: lists.taskSessions,
           summary: this.mapSummary(object(event.summary)),
         };
       }
@@ -1129,6 +1159,28 @@ export class LiveSessions {
     }
     if (request.method === 'agents.options') {
       return { agentStartOptions: parseAgentStartOptions(result) };
+    }
+    if (request.method === 'tasks.list') {
+      const tasks = parseTaskList(result, this.hostId, this.hostName);
+      const liveIds = new Set(tasks.map((t: TaskSummary): string => t.id));
+      const dropped = this.dropTaskStepSessions((taskId: string): boolean => !liveIds.has(taskId));
+      return dropped ? { tasks, taskSessions: this.partitionedLists().taskSessions } : { tasks };
+    }
+    if (request.method === 'tasks.get') {
+      const taskView = parseTaskView(result, this.hostId, this.hostName);
+      if (taskView !== undefined) return { taskView, taskChanged: taskView.summary };
+      const taskChanged = parseTaskSummary(result, this.hostId, this.hostName);
+      return taskChanged !== undefined ? { taskChanged } : {};
+    }
+    if (request.method === 'tasks.sessions') {
+      for (const value of array(result ?? [])) {
+        const raw = optionalObject(value);
+        if (raw === undefined || !text(raw.id)) continue;
+        this.mapSummary(raw);
+        this.summaries.set(identifier(raw.id), raw);
+      }
+      const lists = this.partitionedLists();
+      return { sessions: lists.topLevel, subSessions: lists.subSessions, taskSessions: lists.taskSessions };
     }
     if (request.method === 'bots.list') {
       return { botList: parseBotList(result, this.hostId) };
@@ -1238,12 +1290,21 @@ export class LiveSessions {
       let changed: unknown[];
       if (Array.isArray(result)) {
         summaries = new Map();
+        // Preserve loaded step sessions (origin === 'task') across full reloads, matching iOS HostCache.
+        for (const [existingId, existing] of this.summaries.entries()) {
+          if (existing.origin === 'task') summaries.set(existingId, existing);
+        }
         changed = result;
       } else {
         const delta = object(result);
         if (typeof delta.full !== 'boolean') throw new Error('Invalid session list result');
         sequence(delta.revision);
         summaries = delta.full ? new Map() : new Map(this.summaries);
+        if (delta.full) {
+          for (const [existingId, existing] of this.summaries.entries()) {
+            if (existing.origin === 'task') summaries.set(existingId, existing);
+          }
+        }
         changed = array(delta.changed ?? []);
         for (const id of array(delta.removed ?? [])) summaries.delete(identifier(id));
       }
@@ -1256,7 +1317,7 @@ export class LiveSessions {
       this.summaries = summaries;
       this.latestListId = request.id;
       const lists = this.partitionedLists();
-      return { sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions };
+      return { sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions, taskSessions: lists.taskSessions };
     }
     if (request.method === 'agents.list') {
       const agents: LiveAgent[] = [];
@@ -1273,7 +1334,7 @@ export class LiveSessions {
       }
       this.agentNames = names;
       const lists = this.partitionedLists();
-      return { agents, sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions };
+      return { agents, sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions, taskSessions: lists.taskSessions };
     }
     if (request.method === 'sessions.create') {
       const raw = object(result);
@@ -1442,7 +1503,7 @@ export class LiveSessions {
     this.threads.set(sessionId, raw);
     this.summaries.set(sessionId, merged);
     const lists = this.partitionedLists();
-    return { thread, summary, sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions };
+    return { thread, summary, sessions: lists.topLevel, subSessions: lists.subSessions, botSessions: lists.botSessions, taskSessions: lists.taskSessions };
   }
 
   private applyListEvent(summaries: Map<string, WireObject>, event: WireObject): void {
@@ -1472,7 +1533,24 @@ export class LiveSessions {
     return false;
   }
 
-  private partitionedLists(): { topLevel: SessionSummary[]; subSessions: SessionSummary[]; botSessions: SessionSummary[] } {
+  private dropTaskStepSessions(shouldDrop: (taskId: string) => boolean): boolean {
+    let changed = false;
+    for (const [id, raw] of this.summaries.entries()) {
+      const taskRef = parseSessionTaskRef(raw.task);
+      if (taskRef !== undefined && shouldDrop(taskRef.taskId)) {
+        this.summaries.delete(id);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private partitionedLists(): {
+    topLevel: SessionSummary[];
+    subSessions: SessionSummary[];
+    botSessions: SessionSummary[];
+    taskSessions: SessionSummary[];
+  } {
     const all: SessionSummary[] = [];
     const byId = new Map<string, SessionSummary>();
     for (const summary of this.summaries.values()) {
@@ -1484,10 +1562,15 @@ export class LiveSessions {
     const topLevel: SessionSummary[] = [];
     const subSessions: SessionSummary[] = [];
     const botSessions: SessionSummary[] = [];
+    const taskSessions: SessionSummary[] = [];
     for (const s of all) {
       if (s.origin === 'bot_main' || s.origin === 'bot_work') {
         if (s.origin === 'bot_main' && s.archivedAt !== undefined) continue;
         botSessions.push(s);
+        continue;
+      }
+      if (s.origin === 'task') {
+        taskSessions.push(s);
         continue;
       }
       if (this.isArchived(s.id, byId)) continue;
@@ -1502,7 +1585,7 @@ export class LiveSessions {
       }
       topLevel.push(s);
     }
-    return { topLevel, subSessions, botSessions };
+    return { topLevel, subSessions, botSessions, taskSessions };
   }
 
   private mapSummary(raw: WireObject): SessionSummary {
@@ -1537,7 +1620,11 @@ export class LiveSessions {
     const bot = parseBotSessionRef(raw.bot);
     const createdAt = optionalNumber(raw.createdAt);
     const archivedAt = optionalNumber(raw.archivedAt);
+    const pinnedAt = optionalNumber(raw.pinnedAt);
     const scratch = raw.scratch === true ? true : undefined;
+    const task = parseSessionTaskRef(raw.task);
+    const pr = parsePullRequestRef(raw.pr);
+    const lastTurnReason = text(optionalObject(raw.lastTurn)?.reason) || undefined;
     return {
       id, hostId: this.hostId, hostName: this.hostName,
       title, projectName, projectPath, scratch,
@@ -1549,8 +1636,8 @@ export class LiveSessions {
       contextPercent: limit > 0 ? Math.min(100, Math.max(0, number(usage.used) * 100 / limit)) : 0,
       cache,
       createdAt, updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
-      unread: raw.attention === 'unread', pinned: raw.pinnedAt != null,
-      parentId, origin, description, subagentCanCancel, bot, archivedAt,
+      unread: raw.attention === 'unread', pinned: raw.pinnedAt != null, pinnedAt,
+      parentId, origin, description, subagentCanCancel, task, pr, lastTurnReason, bot, archivedAt,
     };
   }
 }

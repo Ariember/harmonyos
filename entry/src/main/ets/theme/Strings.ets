@@ -165,6 +165,19 @@ export interface KettuStrings {
   homeMinutes: string;
   homeDays: string;
   homeHoursAgo: string;
+  homeYesterday: string;
+  localeCode: string;
+  taskStartedHere: string;
+  taskRound: string;
+  taskWaiting: string;
+  taskFailed: string;
+  taskYourReview: string;
+  taskYourTurn: string;
+  taskCantStart: string;
+  taskNeedsYou: string;
+  taskCancelled: string;
+  taskExpand: string;
+  taskCollapse: string;
   navOverview: string;
   navSearch: string;
   navAccount: string;
@@ -555,6 +568,19 @@ const EN_STRINGS: KettuStrings = {
   homeMinutes: '%d min',
   homeDays: '%d d',
   homeHoursAgo: '%d h',
+  homeYesterday: 'Yesterday',
+  localeCode: 'en',
+  taskStartedHere: 'Started here',
+  taskRound: 'Round %d',
+  taskWaiting: 'Waiting',
+  taskFailed: 'Failed',
+  taskYourReview: 'Your review',
+  taskYourTurn: 'Your turn',
+  taskCantStart: "Can't start",
+  taskNeedsYou: 'Needs you',
+  taskCancelled: 'Cancelled',
+  taskExpand: 'Expand',
+  taskCollapse: 'Collapse',
   navOverview: 'Overview',
   navSearch: 'Search',
   navAccount: 'Account',
@@ -937,6 +963,19 @@ const ZH_STRINGS: KettuStrings = {
   homeMinutes: '%d 分钟',
   homeDays: '%d 天',
   homeHoursAgo: '%d 小时',
+  homeYesterday: '昨天',
+  localeCode: 'zh-CN',
+  taskStartedHere: '从这里开始',
+  taskRound: '第 %d 轮',
+  taskWaiting: '等待中',
+  taskFailed: '失败',
+  taskYourReview: '等你审阅',
+  taskYourTurn: '轮到你',
+  taskCantStart: '无法启动',
+  taskNeedsYou: '需要你',
+  taskCancelled: '已取消',
+  taskExpand: '展开',
+  taskCollapse: '折叠',
   navOverview: '总览',
   navSearch: '搜索',
   navAccount: '账号',

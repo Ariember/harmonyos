@@ -2,6 +2,7 @@
 
 import type { HostSignal } from '../protocol/HostLink';
 import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
+import type { PullRequestRef, SessionTaskRef } from './WorkflowModels';
 
 export type HostConnectionKind = 'direct' | 'relay' | 'offline';
 export type HostPlatform = 'darwin' | 'linux' | 'win32';
@@ -67,10 +68,14 @@ export interface SessionSummary {
   startedAt?: number;
   unread: boolean;
   pinned?: boolean;
+  pinnedAt?: number;
   parentId?: string;
   origin?: SessionOrigin;
   description?: string;
   subagentCanCancel?: boolean;
+  task?: SessionTaskRef;
+  pr?: PullRequestRef;
+  lastTurnReason?: string;
   bot?: BotSessionRef;
   archivedAt?: number;
 }
