@@ -1,0 +1,316 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { fixture, screen, visible, absent, click, settle, rawSession } from './parity/entries-fixture.mjs';
+import { taskRecord } from './parity/entries-records.mjs';
+
+const readyAgent = { id: 'codex', name: 'Codex', state: 'ready', registered: true, capabilities: { listSessions: true } };
+const worktreeSettings = { branchTemplate: 'kettu/{slug}', copy: ['.env', 'config/local.json'], setup: 'pnpm install', waitForSetup: true };
+const commit = 'abc123456789012345678901234567890123456789';
+
+// Wire records mirror HostClient+Projects, GitStatus and WorkflowEntry in iOS.
+function gitStatus(condition = 'git', projectPath = '/mobile') {
+  return { projectPath, repo: condition === 'non-git' ? null : { root: projectPath, gitDir: `${projectPath}/.git` },
+    head: { branch: condition === 'detached commit' ? null : 'main', oid: condition === 'no commit' ? null : commit,
+      detached: condition === 'detached commit' }, upstream: null, base: null,
+    changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, insertions: 0, deletions: 0 },
+    operation: null, commits: [], remote: null, defaultBranch: 'main', push: null, lastFetchedAt: null, updatedAt: 1, stale: false };
+}
+
+function seedCreation(t, { condition = 'git', issue } = {}) {
+  const f = fixture(t);
+  f.addHost('H2');
+  f.store.closeSession();
+  f.store.selectedHostId = 'H';
+  f.replies.set('agents.list', () => issue === 'no compatible agent'
+    ? [{ ...readyAgent, id: 'gemini', name: 'Gemini' }]
+    : [readyAgent, { ...readyAgent, id: 'claude-code', name: 'Claude Code' }]);
+  f.replies.set('projects.list', () => issue === 'no project' ? []
+    : [{ path: '/mobile', name: 'mobile' }, { path: '/backend', name: 'backend' }]);
+  f.replies.set('git.status', request => gitStatus(condition, request.params.projectPath));
+  f.replies.set('git.branches', () => ({ branches: [
+    { name: 'main', oid: commit, committedAt: 1, current: true, worktree: null },
+    { name: 'feature', oid: 'def456', committedAt: 1, current: false, worktree: null },
+  ], remoteBranches: [{ name: 'origin/main', oid: commit, committedAt: 1 }], remotes: [] }));
+  f.replies.set('projects.worktreeSettings', () => worktreeSettings);
+  f.replies.set('sessions.prepare', () => ({ ...rawSession({ id: 'prepared' }), prepared: { config: [
+    { id: 'mode', category: 'mode', name: 'Mode', type: 'select', value: 'plan', choices: [{ value: 'plan', name: 'Plan' }] },
+    { id: 'model', category: 'model', name: 'Model', type: 'select', value: 'gpt-5', choices: [{ value: 'gpt-5', name: 'GPT-5' }] },
+  ] } }));
+  f.replies.set('sessions.create', request => rawSession({ id: 'created', projectPath: request.params.projectPath }));
+  const workflow = structuredClone(taskRecord().workflow);
+  workflow.name = 'Review workflow';
+  workflow.steps[0].outcomes = [{ name: 'Reviewed', to: ['finish'] }];
+  workflow.steps.push({ ...structuredClone(workflow.steps[0]), id: 'finish', name: 'Finish step',
+    outcomes: [{ name: 'Done', to: [], end: 'done' }] });
+  f.workflow = { id: 'review', source: issue === 'approval required' || issue === 'changed' ? 'github' : 'official',
+    workflow, name: workflow.name, problems: issue === 'parse error' ? [{ at: 'steps[0].by', message: 'Unknown executor' }] : [],
+    approval: issue === 'approval required' ? 'pending' : issue === 'changed' ? 'changed' : 'official',
+    hash: 'review-v1', origin: null, file: null, addedAt: null, pins: {} };
+  f.replies.set('workflows.list', () => [f.workflow]);
+  f.replies.set('workflows.read', () => ({ entry: f.workflow, text: null }));
+  f.replies.set('workflows.settings', () => ({ suggest: true, agents: [
+    { agentId: 'codex', allowed: true, byDefault: true }, { agentId: 'claude-code', allowed: true, byDefault: true },
+  ] }));
+  f.replies.set('tasks.start', request => ({ ...taskRecord(), text: request.params.text, projectPath: request.params.projectPath }));
+  if (issue === 'offline') f.store.hosts = f.store.hosts.map(host => ({ ...host, connection: 'offline', signal: 'offline' }));
+  return f;
+}
+
+async function newSession(t, f) {
+  const root = await screen(t, 'Index', { store: f.store, overlayRoute: 'create' }, { shallow: true });
+  const entry = root.nodes().find(node => node.type === 'NewSessionPage');
+  assert.ok(entry, 'Index opens the creation page');
+  const ui = await screen(t, 'NewSessionPage', entry.args[0]);
+  ui.instance.aboutToAppear();
+  await settle(); await settle();
+  ui.refresh();
+  const input = ui.nodes().find(node => node.type === 'TextArea');
+  assert.ok(input, 'creation prompt');
+  assert.equal(typeof input.attrs.onChange, 'function');
+  input.attrs.onChange('First prompt');
+  ui.refresh();
+  return { ...f, root, ui };
+}
+
+async function chooseWorktree(ui, base) {
+  await click(ui, 'Local');
+  await click(ui, 'New worktree');
+  if (base) { await click(ui, 'Based on'); await click(ui, base); }
+}
+
+function inputValue(ui, value) {
+  const input = ui.nodes().find(node => ['TextInput', 'TextArea'].includes(node.type) && node.args[0]?.text === value);
+  assert.ok(input, `editable value ${JSON.stringify(value)} is read back from the host`);
+  return input;
+}
+
+function callParams(f, method) { return f.rpc(method).map(call => ({ host: call.hostId, params: call.params })); }
+
+for (const scenario of ['supported', 'unsupported', 'not registered', 'unavailable', 'disabled', 'pagination', 'multiple', 'terminal occupied']) {
+  test(`L10 import history ${scenario} reads host pages and imports selected records`, async t => {
+    const f = fixture(t); f.addHost('H2'); f.store.selectedHostId = 'H2';
+    const imported = new Set();
+    f.replies.set('projects.list', () => [{ path: '/mobile', name: 'mobile' }]);
+    f.store.hostProjectsByHost.H = await f.store.listProjects('H');
+    f.replies.set('agents.list', () => [{ ...readyAgent, state: scenario === 'unavailable' ? 'not-installed' : 'ready',
+      disabled: scenario === 'disabled', registered: scenario !== 'not registered',
+      capabilities: { listSessions: scenario !== 'unsupported' } }]);
+    const record = (id, title) => ({ acpSessionId: id, title, updatedAt: '2026-01-01T00:00:00Z',
+      imported: imported.has(id), held: scenario === 'terminal occupied' });
+    f.replies.set('agents.listSessions', request => request.params.cursor === 'older'
+      ? { sessions: [record('two', 'Older terminal')], nextCursor: null }
+      : { sessions: scenario === 'multiple' ? [record('one', 'First terminal'), record('two', 'Older terminal')]
+        : [record('one', 'First terminal')], nextCursor: scenario === 'pagination' ? 'older' : null });
+    f.replies.set('sessions.import', request => {
+      imported.add(request.params.acpSessionId);
+      return rawSession({ id: `imported-${request.params.acpSessionId}`, projectPath: '/mobile' });
+    });
+    const ui = await screen(t, 'HostsView', { store: f.store });
+    await click(ui, 'Desktop H'); await click(ui, 'mobile'); await click(ui, 'Import sessions');
+    ui.refresh();
+    if (['unsupported', 'not registered', 'unavailable', 'disabled'].includes(scenario)) {
+      visible(ui, 'No agent here can list its sessions.'); absent(ui, 'Codex');
+      assert.equal(f.rpc('agents.listSessions').length, 0);
+      assert.equal(f.rpc('sessions.import').length, 0);
+      return;
+    }
+    visible(ui, 'Codex'); visible(ui, 'First terminal');
+    assert.deepEqual(callParams(f, 'agents.listSessions'), [{ host: 'H', params: { agentId: 'codex', projectPath: '/mobile' } }]);
+    if (scenario === 'pagination') {
+      await click(ui, 'Show older sessions'); ui.refresh();
+      assert.deepEqual(callParams(f, 'agents.listSessions')[1], { host: 'H', params: { agentId: 'codex', projectPath: '/mobile', cursor: 'older' } });
+      visible(ui, 'First terminal'); visible(ui, 'Older terminal'); absent(ui, 'Show older sessions');
+    }
+    const selected = scenario === 'multiple' || scenario === 'pagination' ? ['one', 'two'] : ['one'];
+    if (scenario === 'terminal occupied') {
+      visible(ui, 'Open in a terminal · exit it there first'); await click(ui, 'Fork a copy');
+    } else {
+      await click(ui, 'First terminal');
+      if (selected.length === 2) await click(ui, 'Older terminal');
+      await click(ui, `Import ${selected.length} sessions`);
+    }
+    assert.deepEqual(callParams(f, 'sessions.import'), selected.map(acpSessionId => ({ host: 'H',
+      params: { agentId: 'codex', projectPath: '/mobile', acpSessionId, ...(scenario === 'terminal occupied' ? { fork: true } : {}) } })));
+    assert.equal(f.rpc('sessions.create').length, 0);
+    if (scenario === 'terminal occupied') assert.ok(f.rpc('agents.listSessions').length >= 2, 'fork refreshes the import list');
+  });
+}
+
+for (const condition of ['Local', 'Worktree', 'non-git', 'no commit', 'local base', 'remote base', 'detached commit']) {
+  test(`L15 creation ${condition} sends the chosen directory and base`, async t => {
+    const f = await newSession(t, seedCreation(t, { condition }));
+    // A gate must consume the actual Git status, so an absent implementation
+    // cannot accidentally pass the non-Git / unborn-HEAD cases.
+    assert.ok(f.rpc('git.status').some(call => call.hostId === 'H' && call.params.projectPath === '/mobile'), 'creation reads Git eligibility');
+    const base = condition === 'remote base' ? 'origin/main' : condition === 'local base' ? 'feature'
+      : condition === 'detached commit' ? commit : 'main';
+    if (condition === 'non-git' || condition === 'no commit') absent(f.ui, 'New worktree');
+    else {
+      await chooseWorktree(f.ui, condition === 'detached commit' ? commit.slice(0, 7) : base);
+      if (condition === 'Local') await click(f.ui, 'Local');
+      await click(f.ui, 'Close');
+    }
+    await click(f.ui, 'Start session');
+    assert.equal(f.rpc('sessions.create').length, 1);
+    const sent = f.rpc('sessions.create')[0];
+    assert.equal(sent.hostId, 'H'); assert.equal(sent.params.projectPath, '/mobile');
+    assert.deepEqual(sent.params.prompt, [{ type: 'text', text: 'First prompt' }]);
+    assert.deepEqual(sent.params.worktree, ['Local', 'non-git', 'no commit'].includes(condition) ? undefined : { base });
+    f.root.refresh(); assert.equal(f.store.activeSessionId, 'H/created');
+  });
+}
+
+for (const scope of ['host', 'project']) test(`L15 remembers worktree base independently per ${scope}`, async t => {
+  const f = await newSession(t, seedCreation(t));
+  await chooseWorktree(f.ui, 'origin/main'); await click(f.ui, 'Close');
+  const from = scope === 'host' ? 'Desktop H' : 'mobile';
+  const to = scope === 'host' ? 'Desktop H2' : 'backend';
+  await click(f.ui, from); await click(f.ui, to); f.ui.refresh();
+  visible(f.ui, 'Local');
+  await chooseWorktree(f.ui, 'feature'); await click(f.ui, 'Close');
+  await click(f.ui, to); await click(f.ui, from); f.ui.refresh();
+  visible(f.ui, 'Worktree'); await click(f.ui, 'Worktree'); visible(f.ui, 'origin/main');
+  await click(f.ui, 'Close'); await click(f.ui, 'Start session');
+  assert.equal(f.rpc('sessions.create').length, 1);
+  assert.equal(f.rpc('sessions.create')[0].hostId, 'H');
+  assert.equal(f.rpc('sessions.create')[0].params.projectPath, '/mobile');
+  assert.deepEqual(f.rpc('sessions.create')[0].params.worktree, { base: 'origin/main' });
+});
+
+for (const scenario of ['custom branch', 'automatic branch', 'invalid template', 'read failed']) {
+  test(`L16 ${scenario} uses host template and origin/main`, async t => {
+    const seed = seedCreation(t);
+    seed.replies.set('projects.worktreeSettings', () => {
+      if (scenario === 'read failed') throw new HostCallError('io_error', 'Template read refused');
+      return { ...worktreeSettings, branchTemplate: scenario === 'invalid template' ? 'bad..prefix/{slug}' : 'kettu/{slug}' };
+    });
+    const f = await newSession(t, seed);
+    await chooseWorktree(f.ui, 'origin/main');
+    assert.ok(f.rpc('projects.worktreeSettings').some(call => call.hostId === 'H' && call.params.path === '/mobile'));
+    await click(f.ui, 'Branch');
+    const field = f.ui.find('named for you'); assert.ok(field, 'branch slug field');
+    assert.equal(typeof field.attrs.onChange, 'function');
+    field.attrs.onChange(scenario === 'automatic branch' ? '' : 'fix-csv'); f.ui.refresh();
+    if (scenario === 'invalid template' || scenario === 'read failed') {
+      const reason = scenario === 'read failed' ? "Couldn't read the project's branch template: Template read refused" : "Git can't take this as a branch name";
+      assert.ok(f.ui.texts().some(text => text.includes(reason)), reason);
+      await click(f.ui, 'Back'); await click(f.ui, 'Close');
+      const send = f.ui.find('Start session'); assert.ok(send, 'send control remains visible');
+      const ancestors = [];
+      for (let node = send; node?.attrs; node = node.parent) ancestors.push(node);
+      assert.ok(ancestors.some(node => node.attrs.enabled === false), 'invalid configuration disables send');
+      await click(f.ui, 'Start session');
+      assert.equal(f.rpc('sessions.create').length, 0, 'invalid named configuration cannot send');
+    } else {
+      await click(f.ui, 'Done'); await click(f.ui, 'Close'); await click(f.ui, 'Start session');
+      assert.equal(f.rpc('sessions.create').length, 1);
+      assert.deepEqual(f.rpc('sessions.create')[0].params.worktree,
+        { base: 'origin/main', ...(scenario === 'custom branch' ? { branch: 'kettu/fix-csv' } : {}) });
+    }
+  });
+}
+
+for (const field of ['template', 'copy files', 'setup', 'wait first message', 'cleanup']) {
+  test(`L16 project worktree settings reads back ${field}`, async t => {
+    const f = seedCreation(t);
+    f.store.hostProjectsByHost.H = await f.store.listProjects('H');
+    const ui = await screen(t, 'HostsView', { store: f.store });
+    await click(ui, 'Desktop H'); await click(ui, 'mobile'); await click(ui, 'Worktree settings'); ui.refresh();
+    assert.deepEqual(callParams(f, 'projects.worktreeSettings'), [{ host: 'H', params: { path: '/mobile' } }]);
+    if (field === 'template') { visible(ui, 'Branch name'); inputValue(ui, worktreeSettings.branchTemplate); }
+    if (field === 'copy files') { visible(ui, 'Files to copy'); inputValue(ui, worktreeSettings.copy.join('\n')); }
+    if (field === 'setup') { visible(ui, 'Setup command'); inputValue(ui, worktreeSettings.setup); }
+    if (field === 'wait first message') {
+      visible(ui, 'First message waits for setup');
+      const toggle = ui.nodes().find(node => node.type === 'Toggle'); assert.ok(toggle, 'wait-for-setup toggle');
+      assert.equal(toggle.args[0].isOn, true);
+    }
+    if (field === 'cleanup') {
+      visible(ui, 'Cleanup');
+      assert.ok(ui.texts().some(text => text.includes('When the last session in a worktree is archived')));
+    }
+    assert.equal(f.rpc('projects.setWorktreeSettings').length, 0, 'reading settings has no write side effect');
+  });
+}
+
+async function workflowMenu(ui) { await click(ui, 'Add'); await click(ui, 'Workflow'); }
+
+for (const git of [false, true]) for (const pace of ['Quick', 'Thorough']) {
+  test(`L17 workflow creation git=${git} pace=${pace} carries executor picks and opens task`, async t => {
+    const f = await newSession(t, seedCreation(t, { condition: git ? 'git' : 'non-git' }));
+    await workflowMenu(f.ui); await click(f.ui, pace); await click(f.ui, 'Review workflow');
+    visible(f.ui, 'Who does each step');
+    await click(f.ui, 'Finish step');
+    const executor = f.ui.nodes().filter(node => node.type === 'Text' && node.args[0] === 'Claude Code').at(-1);
+    assert.ok(executor, 'Claude Code executor choice');
+    await f.ui.click(executor); await settle(); f.ui.refresh(); await click(f.ui, 'Close');
+    await click(f.ui, 'Start task');
+    assert.deepEqual(callParams(f, 'tasks.start'), [{ host: 'H', params: { projectPath: '/mobile', workflowId: 'review',
+      text: 'First prompt', pace: pace.toLowerCase(), agentId: 'codex', options: { model: 'gpt-5' },
+      pins: { finish: { agentId: 'claude-code', model: null, effort: null } }, ...(git ? { worktree: { base: 'main' } } : {}) } }]);
+    assert.equal(f.rpc('sessions.create').length, 0);
+    assert.equal('mode' in f.rpc('tasks.start')[0].params.options, false);
+    f.root.refresh(); assert.equal(f.root.instance.overlayRoute, 'task');
+    const task = f.root.nodes().find(node => node.args[0]?.taskId === 'task-1');
+    assert.ok(task, 'created task detail is the navigation target'); assert.equal(task.args[0].hostId, 'H');
+  });
+}
+
+for (const scope of ['host', 'project']) test(`L17 workflow choice is remembered per ${scope}`, async t => {
+  const f = await newSession(t, seedCreation(t, { condition: 'non-git' }));
+  await workflowMenu(f.ui); await click(f.ui, 'Review workflow'); visible(f.ui, 'Who does each step');
+  const from = scope === 'host' ? 'Desktop H' : 'mobile';
+  const to = scope === 'host' ? 'Desktop H2' : 'backend';
+  await click(f.ui, from); await click(f.ui, to); f.ui.refresh(); absent(f.ui, 'Who does each step');
+  await workflowMenu(f.ui); await click(f.ui, 'Chat');
+  await click(f.ui, to); await click(f.ui, from); f.ui.refresh(); visible(f.ui, 'Who does each step');
+  await click(f.ui, 'Start task');
+  assert.equal(f.rpc('tasks.start').length, 1);
+  assert.equal(f.rpc('tasks.start')[0].hostId, 'H');
+  assert.equal(f.rpc('tasks.start')[0].params.projectPath, '/mobile');
+  assert.equal(f.rpc('tasks.start')[0].params.workflowId, 'review');
+});
+
+for (const issue of ['offline', 'no project', 'approval required', 'changed', 'parse error', 'no compatible agent', 'market return']) {
+  test(`L18 workflow ${issue} follows the selected host's availability and records`, async t => {
+    const f = await newSession(t, seedCreation(t, { issue }));
+    if (issue === 'offline' || issue === 'no project') {
+      await click(f.ui, 'Add'); absent(f.ui, 'Workflow');
+      assert.equal(f.rpc('tasks.start').length, 0);
+      if (issue === 'offline') assert.equal(f.rpc('workflows.list').length, 0);
+      else assert.ok(f.rpc('projects.list').some(call => call.hostId === 'H'));
+      return;
+    }
+    await workflowMenu(f.ui);
+    if (issue === 'market return') {
+      await click(f.ui, 'Find more workflows in the Marketplace…'); f.root.refresh();
+      assert.equal(f.root.instance.overlayRoute, 'market');
+      f.root.instance.onBackPress(); f.root.refresh();
+      assert.equal(f.root.instance.overlayRoute, 'create');
+      const page = f.root.nodes().find(node => node.type === 'NewSessionPage'); assert.ok(page);
+      const returned = await screen(t, 'NewSessionPage', page.args[0]);
+      returned.instance.aboutToAppear(); await settle(); returned.refresh();
+      assert.ok(returned.find('First prompt'), 'return keeps the draft');
+      await workflowMenu(returned); visible(returned, 'Review workflow');
+    } else {
+      const label = { 'approval required': 'Workflow needs approval', changed: 'Changed', 'parse error': 'Has problems' }[issue];
+      if (label) visible(f.ui, label);
+      await click(f.ui, 'Review workflow');
+      if (issue === 'no compatible agent') {
+        visible(f.ui, 'Only Claude Code and Codex agents work on workflow steps: choose one of them.');
+        await click(f.ui, 'Start task');
+      } else {
+        f.root.refresh(); assert.equal(f.root.instance.overlayRoute, 'workflow');
+        const page = f.root.nodes().find(node => node.args[0]?.workflowId === 'review');
+        assert.ok(page, 'selected workflow detail');
+        const detail = await screen(t, page.type, page.args[0]);
+        detail.instance.aboutToAppear?.(); await settle(); detail.refresh();
+        if (issue === 'parse error') visible(detail, 'Unknown executor');
+        const reads = f.rpc('workflows.read'); assert.ok(reads.length > 0, 'opens workflow problem details');
+        assert.equal(reads.at(-1).hostId, 'H'); assert.equal(reads.at(-1).params.workflowId, 'review');
+      }
+    }
+    assert.equal(f.rpc('tasks.start').length, 0, 'blocked or browsing workflow cannot start a task');
+  });
+}
