@@ -117,6 +117,9 @@ export struct BotChatPage {
   }
 
   private shouldShowApprovalDock(): boolean {
+    if (this.resolvedMainSessionId() === this.store.activeSessionId &&
+      (this.store.activeThread.status === 'auth_required' || this.store.activeThread.heldOutside ||
+        this.store.activeHost?.signal === 'offline')) return false;
     return this.waitingWorkItems().length > 0 && !this.messageInstead;
   }
 
