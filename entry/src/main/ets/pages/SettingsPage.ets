@@ -344,10 +344,6 @@ export struct SettingsPage {
     Column() {
       this.GroupHeader(this.strings.youAboutSupport);
       Column() {
-          this.ItemRow('bug', this.strings.youReport, '', () => {
-            this.comingSoon();
-          });
-          this.RowDivider();
           this.ItemRow('help', this.strings.youHelp, '', () => {
             this.subPage = 'help';
           });
