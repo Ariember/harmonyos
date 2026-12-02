@@ -166,18 +166,26 @@ export struct UsageDonut {
   @Prop @Watch('redraw') colors: string[] = [];
   @Prop @Watch('redraw') selected: string | null = null;
   @Prop @Watch('redraw') palette: ThemePalette;
+  @Prop @Watch('redraw') donutSize: number = 132;
   @Prop language: string = 'en';
   onSelect: (key: string | null) => void = () => {};
   private context: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private ready: boolean = false;
 
+  private ringStroke(): number { return this.donutSize <= 120 ? 14 : 16; }
+
+  private ringRadius(): number { return this.donutSize / 2 - this.ringStroke() / 2 - 2; }
+
   redraw(): void {
     if (!this.ready) { return; }
     const ctx = this.context;
-    ctx.clearRect(0, 0, 132, 132);
+    const size = this.donutSize;
+    const center = size / 2;
+    const radius = this.ringRadius();
+    ctx.clearRect(0, 0, size, size);
     const total = this.rows.reduce((sum: number, row: UsageBreakdownRow): number => sum + (row.value ?? 0), 0);
     let angle = -Math.PI / 2;
-    ctx.lineWidth = 16;
+    ctx.lineWidth = this.ringStroke();
     for (let index = 0; index < this.rows.length; index++) {
       const row = this.rows[index];
       const length = total > 0 ? (row.value ?? 0) / total * Math.PI * 2 : 0;
@@ -186,7 +194,7 @@ export struct UsageDonut {
       if (length > 0) {
         ctx.beginPath();
         const gap = Math.min(0.012, length / 4);
-        ctx.arc(66, 66, 56, angle + gap, angle + length - gap);
+        ctx.arc(center, center, radius, angle + gap, angle + length - gap);
         ctx.stroke();
       }
       angle += length;
@@ -195,9 +203,12 @@ export struct UsageDonut {
   }
 
   private pick(x: number, y: number): void {
-    const radius = Math.sqrt((x - 66) * (x - 66) + (y - 66) * (y - 66));
-    if (radius < 46 || radius > 66) { this.onSelect(null); return; }
-    const share = ((Math.atan2(y - 66, x - 66) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2);
+    const center = this.donutSize / 2;
+    const radius = Math.sqrt((x - center) * (x - center) + (y - center) * (y - center));
+    const ring = this.ringRadius();
+    const half = this.ringStroke() / 2 + 4;
+    if (radius < ring - half || radius > ring + half) { this.onSelect(null); return; }
+    const share = ((Math.atan2(y - center, x - center) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2);
     const total = this.rows.reduce((sum: number, row: UsageBreakdownRow): number => sum + (row.value ?? 0), 0);
     let end = 0;
     for (const row of this.rows) {
@@ -207,7 +218,7 @@ export struct UsageDonut {
   }
 
   build() {
-    Canvas(this.context).width(132).height(132)
+    Canvas(this.context).width(this.donutSize).height(this.donutSize)
       .onReady((): void => { this.ready = true; this.redraw(); })
       .onClick((event: ClickEvent): void => { this.pick(event.x, event.y); })
       .accessibilityText(usageText(this.language, 'Usage breakdown', '用量分类'));
@@ -236,6 +247,8 @@ export struct UsageHeatmap {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     let previousMonth = -1;
+    let todayIndex = -1;
+    let selectedIndex = -1;
     for (let index = 0; index < this.activity.days.length; index++) {
       const day = this.activity.days[index].day;
       const col = Math.floor(index / 7);
@@ -252,28 +265,54 @@ export struct UsageHeatmap {
       }
       ctx.fillStyle = colors[this.activity.levels[index]];
       ctx.beginPath(); ctx.roundRect(x, y, 11, 11, 3); ctx.fill();
-      if (day >= this.range.from && day < this.range.to) {
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        const first = index === 0 || this.activity.days[index - 1].day < this.range.from;
-        const last = index + 1 === this.activity.days.length || this.activity.days[index + 1].day >= this.range.to;
-        if (row === 0 || first) { ctx.moveTo(x - 1, y - 1); ctx.lineTo(x + 12, y - 1); }
-        if (row === 6 || last) { ctx.moveTo(x - 1, y + 12); ctx.lineTo(x + 12, y + 12); }
-        if (index < 7 || this.activity.days[index - 7].day < this.range.from) {
-          ctx.moveTo(x - 1, y - 1); ctx.lineTo(x - 1, y + 12);
-        }
-        if (index + 7 >= this.activity.days.length || this.activity.days[index + 7].day >= this.range.to) {
-          ctx.moveTo(x + 12, y - 1); ctx.lineTo(x + 12, y + 12);
-        }
-        ctx.stroke();
-      }
-      if (day === this.today || day === this.selected) {
-        ctx.strokeStyle = this.palette.card; ctx.lineWidth = 3; ctx.strokeRect(x - 1, y - 1, 13, 13);
-        ctx.strokeStyle = this.palette.ink; ctx.lineWidth = day === this.selected ? 2 : 1.5;
-        ctx.strokeRect(x - 2, y - 2, 15, 15);
-      }
+      if (day === this.today) { todayIndex = index; }
+      if (day === this.selected) { selectedIndex = index; }
     }
+    const singleDayInRange = this.activity.days.filter((item) => item.day >= this.range.from && item.day < this.range.to).length === 1;
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 1;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let index = 0; index < this.activity.days.length; index++) {
+      const day = this.activity.days[index].day;
+      if (day < this.range.from || day >= this.range.to) { continue; }
+      if (singleDayInRange && (day === this.today || day === this.selected)) { continue; }
+      const col = Math.floor(index / 7);
+      const row = index % 7;
+      const x = 5 + col * 13;
+      const y = 24 + row * 13;
+      ctx.beginPath();
+      const first = index === 0 || this.activity.days[index - 1].day < this.range.from;
+      const last = index + 1 === this.activity.days.length || this.activity.days[index + 1].day >= this.range.to;
+      if (row === 0 || first) { ctx.moveTo(x - 1, y - 1); ctx.lineTo(x + 12, y - 1); }
+      if (row === 6 || last) { ctx.moveTo(x - 1, y + 12); ctx.lineTo(x + 12, y + 12); }
+      if (index < 7 || this.activity.days[index - 7].day < this.range.from) {
+        ctx.moveTo(x - 1, y - 1); ctx.lineTo(x - 1, y + 12);
+      }
+      if (index + 7 >= this.activity.days.length || this.activity.days[index + 7].day >= this.range.to) {
+        ctx.moveTo(x + 12, y - 1); ctx.lineTo(x + 12, y + 12);
+      }
+      ctx.stroke();
+    }
+    const outlineCell = (index: number, isSelected: boolean): void => {
+      if (index < 0) { return; }
+      const col = Math.floor(index / 7);
+      const row = index % 7;
+      const x = 5 + col * 13;
+      const y = 24 + row * 13;
+      ctx.strokeStyle = this.palette.card;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(x - 1, y - 1, 13, 13, 4);
+      ctx.stroke();
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = isSelected ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.roundRect(x - 2, y - 2, 15, 15, 5);
+      ctx.stroke();
+    };
+    if (todayIndex >= 0 && todayIndex !== selectedIndex) { outlineCell(todayIndex, false); }
+    if (selectedIndex >= 0) { outlineCell(selectedIndex, true); }
   }
 
   private pick(x: number, y: number): void {

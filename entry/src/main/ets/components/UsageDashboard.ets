@@ -41,9 +41,12 @@ struct UsageStat {
     Column({ space: 1 }) {
       Text(this.value).fontSize(scaledFont(this.large ? 22 : 15, this.textSizeIndex)).fontWeight(600)
         .fontColor(this.palette.ink).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-      Text(this.label).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).maxLines(1);
+      Text(this.label).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       if (this.note !== '') {
-        Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1);
+        Text(this.note).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+          .minFontSize(scaledFont(10.5, this.textSizeIndex)).maxFontSize(scaledFont(12.5, this.textSizeIndex))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }.width('100%').alignItems(HorizontalAlign.Start).accessibilityGroup(true);
   }
@@ -59,15 +62,17 @@ struct UsageLegendRow {
   @Prop textSizeIndex: number;
 
   build() {
-    Row({ space: 6 }) {
-      Rect().width(9).height(9).radius(3).fill(this.color);
+    Row({ space: 5 }) {
+      Rect().width(8).height(8).radius(2.5).fill(this.color);
       Text(this.name).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2)
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-      Text(this.value).fontSize(scaledFont(13, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+      Text(this.value).fontSize(scaledFont(12.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
+        .fontColor(this.palette.ink).maxLines(1).flexShrink(0);
       if (this.share !== '') {
-        Text(this.share).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3).width(34).textAlign(TextAlign.End);
+        Text(this.share).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
+          .width(32).textAlign(TextAlign.End).maxLines(1).flexShrink(0);
       }
-    }.width('100%').accessibilityGroup(true);
+    }.width('100%').alignItems(VerticalAlign.Center).accessibilityGroup(true);
   }
 }
 
@@ -356,19 +361,19 @@ export struct UsageDashboard {
       }.width('100%');
       if (this.breakdownTotal() <= 0) { this.nothing(); }
       else {
-        Row({ space: 14 }) {
+        Row({ space: 12 }) {
           Stack() {
             UsageDonut({ rows: this.rows, colors: this.rowColors(), selected: this.selectedSlice, palette: this.palette,
-              language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
+              donutSize: 114, language: this.language, onSelect: (key: string | null): void => { this.selectedSlice = key; } });
             Column({ space: 0 }) {
-              Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(20, this.textSizeIndex))
+              Text(this.amount(this.selectedRow()?.value ?? this.breakdownTotal())).fontSize(scaledFont(18, this.textSizeIndex))
                 .fontWeight(600).fontColor(this.palette.ink).maxLines(1);
               Text(this.selectedRow() ? this.rowName(this.selectedRow()!) : this.metric === 'cost' ? this.text('est.', '估算') : UsageFormat.metric(this.kind(), this.language))
-                .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
+                .fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3).maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis });
-            }.width(92).hitTestBehavior(HitTestMode.Transparent);
-          }.width(132).height(132);
-          Column({ space: 7 }) {
+            }.width(78).hitTestBehavior(HitTestMode.Transparent);
+          }.width(114).height(114);
+          Column({ space: 6 }) {
             ForEach(this.rows.map((_row: UsageBreakdownRow, index: number): number => index), (index: number) => {
               UsageLegendRow({ color: this.rowColors()[index], name: this.rowName(this.rows[index]),
                 value: this.rows[index].value === undefined ? this.text('No price', '无价格') : this.amount(this.rows[index].value!),
@@ -378,7 +383,7 @@ export struct UsageDashboard {
                 .onClick((): void => { this.selectedSlice = this.selectedSlice === this.rows[index].key ? null : this.rows[index].key; });
             }, (index: number): string => index.toString());
           }.layoutWeight(1);
-        }.width('100%');
+        }.width('100%').alignItems(VerticalAlign.Center);
         if (this.selectedRow()) {
           Text(this.selectedRow()?.path || this.rowName(this.selectedRow()!)).fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontColor(this.palette.ink2).width('100%').textAlign(TextAlign.Start);

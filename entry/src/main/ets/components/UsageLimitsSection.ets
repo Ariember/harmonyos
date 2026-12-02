@@ -38,7 +38,10 @@ export struct UsageLimitsSection {
 
   private unreportedLine(): string {
     const names = Array.from(new Set(this.unreported.map(agent => agent.name)));
-    if (this.language === 'zh-CN') return `${names.join('、')}未报告额度。`;
+    if (this.language === 'zh-CN') {
+      const joined = names.join('、');
+      return `${joined}${/[A-Za-z0-9]$/.test(joined) ? ' ' : ''}未报告额度。`;
+    }
     const joined = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
     return `${joined} ${names.length === 1 ? 'does' : 'do'} not report limits.`;
   }
@@ -153,32 +156,52 @@ struct UsageLimitsCardView {
 
   @Builder
   WindowGroup(scope: string) {
-    Row({ space: 5 }) {
+    Row({ space: 8 }) {
       UsageLimitsRings({ windows: this.groupWindows(scope), palette: this.palette, ringSize: this.ringWidth() });
       Column({ space: 4 }) {
-        ForEach(this.groupWindows(scope).map((window: UsageLimitsCardWindow): string => window.limit.window), (id: string) => {
-          Row({ space: 3 }) {
-            Text(this.windowName(id)).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
-              .maxLines(1).flexShrink(0);
-            Text(this.percent(id)).fontSize(scaledFont(12.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
-              .fontWeight(FontWeight.Medium).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
-              .textAlign(TextAlign.End).maxLines(1).flexShrink(0);
-            if (this.resetLine(id)) {
-              Text(this.resetLine(id)).fontSize(scaledFont(11.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
-                .minFontSize(scaledFont(9, this.textSizeIndex)).maxFontSize(scaledFont(11.5, this.textSizeIndex))
-                .fontColor(this.palette.ink3).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-            }
-          }.width('100%').accessibilityGroup(true)
-            .accessibilityText(`${this.windowName(id)} ${this.percent(id)} ${this.resetLine(id)}`);
-        }, (id: string): string => id);
-      }.layoutWeight(1);
-    }.width('100%').alignItems(VerticalAlign.Top);
+        if (this.groupWindows(scope).length === 1) {
+          ForEach(this.groupWindows(scope).map((window: UsageLimitsCardWindow): string => window.limit.window), (id: string) => {
+            Column({ space: 2 }) {
+              Row({ space: 4 }) {
+                Text(this.windowName(id)).fontSize(scaledFont(12.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+                  .maxLines(1).flexShrink(0);
+                Text(this.percent(id)).fontSize(scaledFont(13.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+                  .fontWeight(FontWeight.Medium).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
+                  .maxLines(1).flexShrink(0);
+              }.width('100%').alignItems(VerticalAlign.Center);
+              if (this.resetLine(id)) {
+                Text(this.resetLine(id)).fontSize(scaledFont(11.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+                  .minFontSize(scaledFont(9.5, this.textSizeIndex)).maxFontSize(scaledFont(11.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink3).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              }
+            }.width('100%').alignItems(HorizontalAlign.Start).accessibilityGroup(true)
+              .accessibilityText(`${this.windowName(id)} ${this.percent(id)} ${this.resetLine(id)}`);
+          }, (id: string): string => id);
+        } else {
+          ForEach(this.groupWindows(scope).map((window: UsageLimitsCardWindow): string => window.limit.window), (id: string) => {
+            Row({ space: 4 }) {
+              Text(this.windowName(id)).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink3)
+                .maxLines(1).flexShrink(0);
+              Text(this.percent(id)).fontSize(scaledFont(12.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+                .fontWeight(FontWeight.Medium).fontColor(this.window(id)?.reached ? this.palette.dangerStrong : this.palette.ink)
+                .textAlign(TextAlign.End).maxLines(1).flexShrink(0);
+              if (this.resetLine(id)) {
+                Text(this.resetLine(id)).fontSize(scaledFont(11.5, this.textSizeIndex)).fontFamily(MONO_FONT_FAMILY)
+                  .minFontSize(scaledFont(9, this.textSizeIndex)).maxFontSize(scaledFont(11.5, this.textSizeIndex))
+                  .fontColor(this.palette.ink3).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+              }
+            }.width('100%').alignItems(VerticalAlign.Center).accessibilityGroup(true)
+              .accessibilityText(`${this.windowName(id)} ${this.percent(id)} ${this.resetLine(id)}`);
+          }, (id: string): string => id);
+        }
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+    }.width('100%').alignItems(VerticalAlign.Center);
   }
 
   build() {
     Column() {
-      Column({ space: 8 }) {
-        Row({ space: 5 }) {
+      Column({ space: 10 }) {
+        Row({ space: 6 }) {
           AgentBubble({ agentId: this.card.agentId, agentName: this.card.name, bubbleColor: this.palette.subtle,
             bubbleSize: 22, isDark: this.isDark, ink: this.palette.ink });
           Text(usageLimitsHeading(this.card, this.cards)).fontSize(scaledFont(15, this.textSizeIndex)).fontWeight(FontWeight.Medium)
@@ -189,10 +212,10 @@ struct UsageLimitsCardView {
           if (this.card.tier !== null) {
             Text(this.card.tier).fontSize(scaledFont(11.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink2).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: '42%' }).padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .backgroundColor(this.palette.card).borderRadius(6);
+              .constraintSize({ maxWidth: '42%' }).padding({ left: 7, right: 7, top: 2, bottom: 2 })
+              .backgroundColor(this.palette.subtle).borderRadius(7);
           }
-        }.width('100%');
+        }.width('100%').alignItems(VerticalAlign.Center);
         if (usageLimitsWide(this.card, this.now)) {
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(usageLimitsGroups(this.card.limits, this.now).map((group: UsageLimitsGroup): string => group.scope ?? ''),
@@ -232,12 +255,12 @@ struct UsageLimitsCardView {
             .fontSize(scaledFont(11, this.textSizeIndex)).fontColor(this.palette.ink3);
         }
       }
-      .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 10, right: 10, top: 11, bottom: 10 })
-      .onAreaChange((_old: Area, area: Area): void => { this.contentWidth = Number(area.width) - 20; })
+      .width('100%').alignItems(HorizontalAlign.Start).padding({ left: 12, right: 12, top: 12, bottom: 11 })
+      .onAreaChange((_old: Area, area: Area): void => { this.contentWidth = Number(area.width) - 24; })
       .accessibilityDescription(usageLimitsBalanceOnly(this.card) ? '' : usageLimitsText(this.language, 'Open account details', '打开账号详情'))
       .onClick(() => { if (!usageLimitsBalanceOnly(this.card)) this.onOpenCard(this.card); });
       if ((this.card.limits.length > 0 && this.card.balances.length > 0) || (this.card.resets?.count ?? 0) > 0) {
-        Row({ space: 3 }) {
+        Row({ space: 4 }) {
           if (this.card.limits.length > 0 && this.card.balances.length > 0) {
             Text(usageLimitsBalanceTotals(this.card.balances).map((balance: UsageLimitsBalance) => usageLimitsMoney(balance, this.language)).join(' · '))
               .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
@@ -247,23 +270,25 @@ struct UsageLimitsCardView {
             KettuIcon({ icon: 'refresh', iconSize: 11, tint: this.palette.ink3 });
             Text(usageLimitsText(this.language, `${this.card.resets?.count ?? 0} resets`, `${this.card.resets?.count ?? 0} 次重置`))
               .fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.ink2)
-              .maxLines(1).flexShrink(0);
+              .minFontSize(scaledFont(10, this.textSizeIndex)).maxFontSize(scaledFont(12, this.textSizeIndex))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
             Blank().layoutWeight(1);
             if (usageLimitsSpendable(this.card.resets, this.now)) {
               Button({ type: ButtonType.Capsule }) {
-                Text(usageLimitsText(this.language, 'Use one…', '使用一次…'))
+                Text(usageLimitsText(this.language, 'Use one', '使用一次'))
                   .fontSize(scaledFont(11.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.primaryInk).maxLines(1);
               }
-              .height(24).padding({ left: 6, right: 6 }).backgroundColor(this.palette.primaryBg)
-              .responseRegion({ x: 0, y: -10, width: '100%', height: 44 })
+              .height(26).padding({ left: 10, right: 10 }).backgroundColor(this.palette.primaryBg).flexShrink(0)
+              .responseRegion({ x: 0, y: -9, width: '100%', height: 44 })
               .onClick(() => this.onSpendReset(this.card));
             }
           }
-        }.width('100%').constraintSize({ minHeight: 34 }).backgroundColor(this.palette.hover)
+        }.width('100%').alignItems(VerticalAlign.Center).constraintSize({ minHeight: 38 }).backgroundColor(this.palette.hover)
           .border({ width: { top: 0.5 }, color: this.palette.line })
-          .padding({ left: 8, right: 6, top: 4, bottom: 4 });
+          .padding({ left: 12, right: 10, top: 6, bottom: 6 });
       }
-    }.width('100%').borderRadius(16).clip(true).backgroundColor(this.palette.subtle);
+    }.width('100%').borderRadius(18).clip(true).backgroundColor(this.palette.card)
+      .border({ width: 1, color: this.palette.lineSubtle });
   }
 }
