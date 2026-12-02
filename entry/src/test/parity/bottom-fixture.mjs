@@ -16,7 +16,7 @@ function permission(id, name) {
     ] } };
 }
 
-export async function bottomFixture(t, states = [], { bot = false, waiting = true, source = 'ledger' } = {}) {
+export async function bottomFixture(t, states = [], { bot = false, waiting = true, source = 'ledger', session = {}, agents } = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
   assert.ok(!bot || !states.includes('subagent'), 'Bot main and subagent are different session origins');
   let view = rawSession({ createdAt: 1, config: [], commands: [], queue: [], queuePaused: false,
@@ -24,7 +24,7 @@ export async function bottomFixture(t, states = [], { bot = false, waiting = tru
     ...(states.includes('subagent') ? { parentId: 'parent' } : {}),
     ...(bot ? { bot: { botId: 'bot-1', role: 'main', homeHostId: 'H' } } : {}),
     status: states.includes('auth') ? 'auth_required' : states.includes('permission') ? 'awaiting_permission' : 'ready',
-    heldOutside: states.includes('held'),
+    heldOutside: states.includes('held'), ...session,
   });
   const mainAsk = permission('main', 'main operation');
   const entries = [agent('history', 'Transcript retained'), ...(states.includes('permission') ? [mainAsk] : [])];
@@ -56,6 +56,10 @@ export async function bottomFixture(t, states = [], { bot = false, waiting = tru
   f.replies.set('sessions.open', snapshot);
   f.replies.set('sessions.snapshot', snapshot);
   f.replies.set('agents.options', () => []);
+  if (agents) {
+    f.replies.set('agents.list', () => agents);
+    await f.store.availableAgents('H');
+  }
   if (states.includes('subagent')) {
     receive('H', { type: 'session.summary', summary: rawSession({ id: 'parent', title: 'Parent session', origin: 'user',
       archivedAt: states.includes('archived') ? 100 : null }) });
@@ -151,14 +155,13 @@ const markers = {
   subagent: 'Read-only', archived: 'This session is archived and no longer takes messages.',
   gone: "This session's worktree and its branch were removed, so it can't continue.",
   auth: 'Sign in to', offline: 'Desktop H is not connected',
-  held: 'This session is open in a terminal.', permission: 'Allow main operation',
+  held: 'This session is open in a terminal', permission: 'Allow main operation',
   'bot approval': 'Message Bot',
 };
 
 export function expectBottom(ui, state) {
   const nodes = bottomNodes(ui);
-  const text = nodes.filter(node => ['Text', 'Span', 'Button'].includes(node.type))
-    .map(node => typeof node.args[0] === 'string' ? node.args[0] : '').join(' ').replace(/\s+/g, ' ');
+  const text = bottomText(ui);
   if (state === 'composer') {
     assert.equal(nodes.filter(node => node.type === 'TextArea').length, 1, 'the bottom contains one message editor');
   } else {
@@ -178,8 +181,13 @@ export function expectBottom(ui, state) {
   if (state === 'held') assert.ok(text.includes('/exit'));
 }
 
+export function bottomText(ui) {
+  return bottomNodes(ui).filter(node => ['Text', 'Span', 'Button'].includes(node.type))
+    .map(node => typeof node.args[0] === 'string' ? node.args[0] : '').join(' ').replace(/\s+/g, ' ');
+}
+
 export async function bottomClick(ui, label) {
-  const target = bottomNodes(ui).find(node => node.args[0] === label);
+  const target = bottomNodes(ui).find(node => node.args[0] === label || node.attrs.accessibilityText === label);
   assert.ok(target, `Expected bottom action ${label}`);
   await ui.click(target);
   await settle();

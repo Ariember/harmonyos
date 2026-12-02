@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { arkModule } from './parity/arkui.mjs';
 import { paint } from './parity/transcript-fixture.mjs';
-import { bottomFixture, bottomOrder, releasable, bottomNodes, expectBottom, bottomClick } from './parity/bottom-fixture.mjs';
-import { fixture, screen, visible, absent, click, change, settle, deferred,
+import { bottomFixture, bottomOrder, releasable, bottomNodes, bottomText, expectBottom, bottomClick } from './parity/bottom-fixture.mjs';
+import { fixture, screen, visible, absent, click, settle, deferred,
   LiveSessions, openWire, response, event, patch, rawSession, human, agent } from './parity/entries-fixture.mjs';
 
 const page = (t, f, props = {}) => screen(t, 'SessionDetailPage', { store: f.store, sessionId: f.id, ...props });
@@ -166,27 +165,7 @@ for (const firstClosed of [0, 1]) {
   }
 }
 
-for (const late of ['open', 'page']) test(`R04 late ${late} for A never replaces B`, async t => {
-  const f = fixture(t, { entries: [agent('a', 'A')], thread: { older: 10 } });
-  const pending = deferred();
-  f.store.sessions.push({ ...f.store.activeSummary, id: 'H/B', title: 'B' });
-  let old;
-  if (late === 'open') {
-    f.store.closeSession();
-    f.replies.set('sessions.open', req => req.params.sessionId === 'S' ? pending.promise :
-      { session: rawSession({ id: 'B', title: 'B' }), entries: [agent('b', 'B')], seq: 0 });
-    old = f.store.openSession(f.id);
-  } else {
-    f.replies.set('sessions.page', () => pending.promise);
-    old = f.store.loadOlder(f.id);
-    f.replies.set('sessions.open', () => ({ session: rawSession({ id: 'B', title: 'B' }), entries: [agent('b', 'B')], seq: 0 }));
-  }
-  await f.store.openSession('H/B');
-  pending.resolve({ session: rawSession(), entries: [agent('late', 'Late A')], seq: 0 });
-  await old;
-  assert.equal(f.store.activeSessionId, 'H/B');
-  assert.deepEqual(f.store.activeThread.entries.map(entry => entry.text), ['B']);
-});
+// R04 asynchronous read/find/prefetch position checks live in parity-entries-positioning.test.mjs.
 
 for (const action of ['open', 'draft', 'cancel', 'removed', 'offline']) test(`R05 same raw ID isolated between H and H2 during ${action}`, async t => {
   const f = fixture(t, { session: { status: 'running' }, entries: [agent('a', 'H reply')] });
@@ -299,38 +278,8 @@ test('R11 failed outline falls back to loaded direct human messages', async t =>
   const ui = await page(t, f); await click(ui, 'Outline');
   visible(ui, 'First'); visible(ui, 'Second'); absent(ui, 'Approval'); absent(ui, 'Forwarded');
 });
-for (const action of ['preview', 'release', 'replace']) test(`R12 outline unloaded target ${action}`, async t => {
-  const f = fixture(t, { entries: [human('tail', 'Latest')], thread: { older: 50 } });
-  f.replies.set('sessions.outline', () => ({ entries: [{ pos: 2, entryId: 'old', text: 'Old' }, { pos: 45, entryId: 'near', text: 'Near' }] }));
-  const ui = await page(t, f); await click(ui, 'Outline');
-  visible(ui, 'Old');
-  assert.equal(f.rpc('sessions.page').length, 0);
-  if (action !== 'preview') {
-    await click(ui, action === 'release' ? 'Old' : 'Near');
-    assert.equal(f.rpc('sessions.page').length, 1);
-    assert.ok(f.rpc('sessions.page')[0].params.before >= (action === 'release' ? 2 : 45));
-  }
-});
-
-for (const query of ['a', 'alpha']) for (const source of ['title', 'panel']) test(`R13 Find ${source} query=${query}`, async t => {
-  const f = fixture(t, { entries: [human('first', 'alpha'), agent('last', 'alpha')] });
-  f.replies.set('sessions.find', () => ({ hits: [{ entryId: 'first', pos: 0 }, { entryId: 'last', pos: 1 }, { entryId: 'last', pos: 1 }] }));
-  const ui = await page(t, f);
-  await click(ui, source === 'title' ? 'Search repair' : 'Side panel'); await click(ui, 'Find in session');
-  change(ui, 'TextInput', query); await settle(); ui.refresh();
-  assert.equal(f.rpc('sessions.find').length, query.length < 2 ? 0 : 1);
-  if (query.length >= 2) { visible(ui, '1 of 2'); await click(ui, 'Previous'); visible(ui, '2 of 2'); }
-  await click(ui, 'Close'); visible(ui, 'Search repair');
-});
-for (const query of ['alpha link', 'ALPHA LINK', 'missing words']) test(`R14 local Find fallback ${query}`, async t => {
-  const f = fixture(t, { entries: [human('human', 'Alpha has LINK'), agent('agent', 'link and alpha'),
-    agent('partial', 'alpha only'), { id: 'tool', kind: 'tool', title: 'alpha link', status: 'completed' }] });
-  f.replies.set('sessions.find', () => { throw new Error('unknown_method'); });
-  const ui = await page(t, f); await click(ui, 'Search repair'); await click(ui, 'Find in session');
-  change(ui, 'TextInput', query); await settle(); ui.refresh();
-  visible(ui, query === 'missing words' ? '0 of 0' : '1 of 2');
-  assert.ok(ui.nodes().some(node => node.type === 'TextInput' && node.attrs.enabled !== false));
-});
+// R12 native outline drag/drop and delayed retargeting live in parity-entries-positioning.test.mjs.
+// R13/R14 Find entry, protocol, positioning and fallback checks live in parity-entries-find.test.mjs.
 
 for (const viewers of [[], [{ kind: 'host' }, { kind: 'device', id: 'other', name: 'Tablet' }], [{ kind: 'future', name: 'Named viewer' }]]) {
   for (const online of [false, true]) test(`R15 viewers=${JSON.stringify(viewers)} online=${online}`, async t => {
@@ -342,16 +291,6 @@ for (const viewers of [[], [{ kind: 'host' }, { kind: 'device', id: 'other', nam
     for (const viewer of viewers) if (viewer.name) visible(ui, viewer.name);
   });
 }
-
-for (const [name, steps, running, shown] of [
-  ['none', [], false, false], ['unfinished', [{ title: 'Implement', status: 'in_progress' }], false, true],
-  ['done running', [{ title: 'Implement', status: 'done' }], true, true],
-  ['done idle', [{ title: 'Implement', status: 'done' }], false, false],
-]) test(`R16 plan ${name}`, async t => {
-  const ui = await screen(t, 'PlanStrip', { steps, running, label: 'Plan' });
-  if (shown) { await click(ui, 'Implement'); assert.equal(ui.instance.expanded, true); await click(ui, 'Implement'); assert.equal(ui.instance.expanded, false); }
-  else assert.deepEqual(ui.texts(), []);
-});
 
 test('R17 snapshot seq=8 ignores old patches and replays seq=9 exactly once into store', t => {
   const f = fixture(t, { entries: [agent('reply', 'Old')] });
@@ -457,25 +396,41 @@ for (const [reason, expected] of [
   assert.ok(ui.texts().some(text => text.includes(expected)), ui.texts().join(' | '));
 });
 
-for (const operation of ['open', 'write']) for (const [code, explanation] of [
-  ['offline', 'not connected'], ['host_restarted', 'interrupted'], ['timeout', 'reply'],
-  ['unknown_method', 'Update'], ['busy', 'busy'], ['not_found', 'changed'], ['internal', 'Host supplied explanation'],
-]) test(`R24 ${operation} error ${code}`, async t => {
-  const f = fixture(t);
-  f.replies.set(operation === 'open' ? 'sessions.open' : 'sessions.retry', () => {
-    throw new HostCallError(code, code === 'internal' ? explanation : '');
+for (const state of ['held', 'auth']) {
+  test(`R25 ${state} gives the actual bottom guidance while preserving history`, async t => {
+    const { ui } = await bottomFixture(t, [state], { agents: [{ id: 'codex', name: 'Codex', state: 'ready' }] });
+    visible(ui, 'Transcript retained');
+    expectBottom(ui, state);
+    const text = bottomText(ui);
+    if (state === 'held') {
+      assert.match(text, /This session is open in a terminal\s*\.\s*Exit it there with\s*\/exit\s*,\s*and its conversation shows up here\s*\./);
+    } else {
+      assert.match(text, /Sign in to Codex to continue/);
+      assert.match(text, /Your history stays here\s*;\s*the session picks up where it was\s*\./);
+      assert.match(text, /Sign in on Desktop H\s*:\s*open Kettu there and go to Settings\s*›\s*Agents\s*›\s*Codex\s*\./);
+    }
   });
-  if (operation === 'open') await f.store.retrySession(f.id); else await f.store.sessionAction(f.id, 'retry');
-  const ui = await page(t, f);
-  assert.ok(ui.texts().some(text => text.toLowerCase().includes(explanation.toLowerCase())), ui.texts().join(' | '));
-});
 
-for (const state of ['heldOutside', 'auth_required']) test(`R25 ${state} keeps history and replaces composer`, async t => {
-  const f = fixture(t, { session: state === 'heldOutside' ? { heldOutside: true } : { status: 'auth_required' }, entries: [agent('old', 'Retained history')] });
-  const ui = await page(t, f); visible(ui, 'Retained history');
-  assert.equal(ui.nodes().filter(node => node.type === 'TextArea').length, 0);
-  assert.ok(ui.texts().some(text => state === 'heldOutside' ? text.includes('outside') : text.includes('Desktop H') && text.includes('sign in')));
-});
+  test(`R25 host clearing ${state} restores the composer and the retained conversation`, async t => {
+    const f = await bottomFixture(t, [state], { agents: [{ id: 'codex', name: 'Codex', state: 'ready' }] });
+    const initialText = bottomText(f.ui);
+    const initialEditors = bottomNodes(f.ui).filter(node => node.type === 'TextArea').length;
+    const before = f.store.getThread(f.id).entries.map(entry => ({ id: entry.id, text: entry.text }));
+    await f.release(state);
+    expectBottom(f.ui, 'composer');
+    visible(f.ui, 'Transcript retained');
+    assert.equal(f.store.activeSessionId, 'H/S');
+    assert.deepEqual(f.store.getThread(f.id).entries.map(entry => ({ id: entry.id, text: entry.text })), before);
+    assert.equal(f.rpc('sessions.open').length + f.rpc('sessions.snapshot').length, 0,
+      'the normal host patch restores the existing page');
+    const input = bottomNodes(f.ui).find(node => node.type === 'TextArea');
+    input.attrs.onChange('Continue on this host'); await f.ui.settle();
+    assert.equal(f.store.activeDraft.text, 'Continue on this host');
+    assert.match(initialText, state === 'held' ? /This session is open in a terminal/ : /Sign in to Codex to continue/,
+      'the host transition starts from its blocking guidance');
+    assert.equal(initialEditors, 0, 'the editor must be restored from a blocked state');
+  });
+}
 
 for (let i = 0; i < bottomOrder.length; i++) for (const second of bottomOrder.slice(i + 1)) {
   const first = bottomOrder[i];

@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseBotList } from '../main/ets/state/BotProtocol.ts';
-import { fixture, screen, visible, absent, click, change, settle, rawSession, response, human, kit } from './parity/entries-fixture.mjs';
+import { fixture, screen, visible, absent, click, change, settle, rawSession, response, human, agent, kit } from './parity/entries-fixture.mjs';
 import { abilityFixture, visibleUsageHost } from './parity/entries-ability.mjs';
 import { seedTask } from './parity/entries-records.mjs';
 import { widgetFixture, activityFixture, formRouterWant, registeredForm } from './parity/entries-platform.mjs';
 import { render } from './parity/arkui.mjs';
 import { usageLimitsCards } from '../main/ets/state/UsageLimitsModel.ts';
+import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
+import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { paint } from './parity/transcript-fixture.mjs';
+import { transcriptPosition } from './parity/transcript-position.mjs';
 
 // SessionListView.rows is session-only, including the split sidebar. HomeView
 // and Overview supply task rows (iOS a1961418, MainView.swift:417 and TaskRows.swift).
@@ -57,42 +61,273 @@ for (const [source, kind] of [
   });
 }
 
-for (const result of ['title', 'older body', 'project', 'task']) test(`E02 global search ${result}`, async t => {
-  const f = fixture(t);
+function assertSearchSnippetMarked(ui, hit, word) {
+  let row = hit;
+  while (row && !row.attrs?.onClick) row = row.parent;
+  assert.ok(row, 'search hit has a rendered navigation action');
+  const marked = ui.nodes().some(node => {
+    if (!['Text', 'Span'].includes(node.type) || node.args[0] !== word) return false;
+    const color = node.attrs.textBackgroundStyle?.color ?? node.attrs.backgroundColor;
+    if (color === undefined || ['Transparent', '#00000000'].includes(color)) return false;
+    for (let parent = node; parent; parent = parent.parent) if (parent === row) return true;
+    return false;
+  });
+  assert.ok(marked, `The clicked result snippet visibly marks ${JSON.stringify(word)}`);
+}
+
+async function globalSearch(t, { width = 390, result = 'title', role = 'user', long = false, positioned = true } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { entries: [human('old-entry', 'Other computer cached decoy')] });
   f.store.closeSession();
-  if (result === 'task') seedTask(f, 'H');
+  f.addHost('H2');
+  f.replies.set('projects.list', (_request, hostId) => [{ path: hostId === 'H2' ? '/mobile' : '/other-project',
+    name: hostId === 'H2' ? 'mobile' : 'other-project', missing: false, lastOpenedAt: 100 }]);
+  for (const hostId of ['H', 'H2']) {
+    const wire = f.clients.get(hostId).wire;
+    f.store.hostProjectsByHost[hostId] = (await f.clients.get(hostId).call(wire.listProjects())).projects;
+    f.store.receiveUpdate(hostId, response(wire, wire.listSessions(), [rawSession({
+      title: hostId === 'H2' ? 'Target search' : 'Other computer session',
+      projectPath: hostId === 'H2' ? '/mobile' : '/other-project',
+    })]));
+  }
+  f.store.selectedHostId = null;
+  const body = `${long ? 'Earlier line\n'.repeat(30) : ''}Needle belongs to H2`;
+  const target = role === 'user' ? human('old-entry', body) : agent('old-entry', body);
+  const latest = Array.from({ length: 8 }, (_, index) => human(`latest-${index}`, `Latest ${index}`));
   f.replies.set('routines.list', () => ({ routines: [], problem: null }));
   f.replies.set('artifacts.list', () => []);
-  f.replies.set('sessions.search', () => ({ hits: result === 'older body' ?
-    [{ sessionId: 'S', entryId: 'old-entry', pos: 4, snippet: 'Older body', matches: 1 }] : [], indexing: null }));
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const root = await screen(t, 'Index', { store: f.store, overlayRoute: 'search' }, { shallow: true });
+  f.replies.set('sessions.search', (_request, hostId) => ({ hits: result === 'older body' && hostId === 'H2' ?
+    [{ sessionId: 'S', entryId: target.id, pos: 4, role, snippet: 'Needle belongs to H2', matches: 1 }] : [], indexing: null }));
+  f.replies.set('sessions.open', (_request, hostId) => ({ session: rawSession({ title: 'Target search' }),
+    entries: hostId === 'H2' ? latest : [human('old-entry', 'Wrong host live decoy')], seq: 0, older: 80 }));
+  f.replies.set('sessions.page', (request, hostId) => {
+    assert.equal(hostId, 'H2');
+    assert.equal(request.params.sessionId, 'S');
+    const found = { entries: [human('prefix-one', 'First prefix'), agent('prefix-two', 'Second prefix'), target], older: null };
+    if (positioned && request.params.from === 4) {
+      assert.equal(request.params.before, 80);
+      return found;
+    }
+    if (request.params.before === 80) return { entries: [human('middle', 'Middle page')], older: 40 };
+    assert.equal(request.params.before, 40);
+    return found;
+  });
+  const root = await screen(t, 'Index', { store: f.store, viewportWidth: width, overlayRoute: 'search' }, { shallow: true });
   const search = root.nodes().find(node => node.type === 'GlobalSearchPage'); assert.ok(search);
   const ui = await screen(t, 'GlobalSearchPage', search.args[0]);
   ui.instance.aboutToAppear(); await settle(); ui.refresh();
-  const scope = result === 'older body' ? 'Conversations' : result === 'project' ? 'Projects' : result === 'task' ? 'All' : 'Sessions';
-  await click(ui, scope === 'Sessions' || scope === 'Projects' ? `${scope}  1` : scope);
-  change(ui, 'Search', result === 'older body' ? 'older' : result === 'project' ? 'mobile' : result === 'task' ? 'Review task' : 'Search');
-  t.mock.timers.tick(120); await settle(); ui.refresh();
-  if (result === 'older body') {
-    assert.deepEqual(f.rpc('sessions.search').map(call => [call.hostId, call.params]), [['H', { query: 'older' }]]);
-  }
-  if (result === 'project') {
-    const row = ui.nodes().find(node => node.type === 'Span' && node.args[0] === 'mobile');
-    assert.ok(row, 'project search result row'); await ui.click(row);
-  } else if (result === 'task') {
-    const row = ui.nodes().find(node => ['Text', 'Span'].includes(node.type) && ['Review task', 'Review'].includes(node.args[0]));
-    assert.ok(row, 'task search result'); await ui.click(row);
-  } else await click(ui, result === 'older body' ? 'Search repair' : ' repair');
+  const scope = result === 'older body' ? 'Conversations' : result === 'project' ? 'Projects' : 'Sessions';
+  await click(ui, scope === 'Conversations' ? scope : `${scope}  2`);
+  change(ui, 'Search', result === 'older body' ? 'Needle' : result === 'project' ? 'mobile' : 'Target');
+  t.mock.timers.tick(300); await settle(); ui.refresh();
+  const label = result === 'project' ? 'mobile' : result === 'older body' ? 'Target search' : 'Target';
+  const hit = ui.nodes().find(node => ['Text', 'Span'].includes(node.type) && node.args[0] === label);
+  assert.ok(hit, `Search must render the ${result} hit`);
+  if (result === 'older body') assertSearchSnippetMarked(ui, hit, 'Needle');
+  await ui.click(hit);
   await settle(); root.refresh();
-  if (result === 'project') {
-    assert.equal(ui.instance.project, null, 'project hit must navigate to project details');
-    assert.equal(root.instance.overlayRoute, 'project');
-  } else if (result === 'task') assert.equal(root.instance.overlayRoute, 'task');
-  else {
-    assert.equal(f.store.activeSessionId, 'H/S');
-    assert.equal(root.instance.searchEntryId, result === 'older body' ? 'old-entry' : '');
+  return { f, root, body };
+}
+
+for (const width of [390, 1024]) test(`E02 global title result renders H2/S at width ${width}`, async t => {
+  const { f, root } = await globalSearch(t, { width });
+  const destination = root.nodes().find(node => node.type === 'SessionDetailPage');
+  assert.ok(destination, 'search result must render the destination page');
+  assert.equal(destination.args[0].sessionId, 'H2/S');
+  const page = paint(t, 'SessionDetailPage', destination.args[0]);
+  const position = transcriptPosition(t, page);
+  await position.advance(16);
+  visible(page, 'Latest 7');
+  assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
+  assert.equal(f.rpc('sessions.page').length, 0, 'title selection does not load historical bodies');
+  assert.equal(position.entry('latest-7').visible, true, 'title selection shows the latest message');
+});
+
+for (const width of [390, 1024]) for (const [role, long] of [['user', false], ['user', true], ['agent', false]]) {
+  for (const positioned of [false, true]) test(`E02 global older body role=${role} long=${long} positioned=${positioned} reaches rendered H2/S message at width ${width}`, async t => {
+    const { f, root, body } = await globalSearch(t, { width, result: 'older body', role, long, positioned });
+    assert.deepEqual(f.rpc('sessions.search').map(call => [call.hostId, call.params]).sort(([left], [right]) => left.localeCompare(right)),
+      [['H', { query: 'Needle' }], ['H2', { query: 'Needle' }]]);
+    const destination = root.nodes().find(node => node.type === 'SessionDetailPage');
+    assert.ok(destination, 'body result renders the actual target page');
+    assert.equal(destination.args[0].sessionId, 'H2/S');
+    const page = paint(t, 'SessionDetailPage', destination.args[0]);
+    const position = transcriptPosition(t, page);
+    assert.equal(position.entry('old-entry'), undefined, 'the live snapshot replaces the cached decoy');
+    for (let pass = 0; pass < 6; pass++) await position.advance();
+    assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
+    const pages = f.rpc('sessions.page');
+    assert.ok(pages.length > 0, 'an unloaded hit must request history from its host');
+    assert.ok(pages.every(call => call.hostId === 'H2' && call.params.sessionId === 'S'));
+    assert.equal(pages[0].params.before, 80);
+    assert.deepEqual(pages.map(call => call.params.before), positioned && pages[0].params.from === 4 ? [80] : [80, 40]);
+    position.assertAt('old-entry');
+    if (long) {
+      // iOS permits revealing a long bubble via Show more after opening its hit.
+      const target = position.entry('old-entry');
+      const buttons = page.nodes().filter(node => node.type === 'Button' && node.args[0] === 'Show more');
+      const showMore = buttons.find(node => {
+        for (let parent = node; parent; parent = parent.parent) if (parent === target.node) return true;
+        return false;
+      });
+      if (showMore) await page.click(showMore);
+      position.layout();
+      position.assertExpanded('old-entry');
+      position.assertAt('old-entry');
+    }
+    assert.ok(page.texts().some(text => text.includes('Needle belongs to H2')), 'target text is rendered');
+    assert.equal(f.store.activeThread.entries.find(entry => entry.id === 'old-entry').text, body);
+    absent(page, 'Other computer cached decoy');
+    absent(page, 'Wrong host live decoy');
+    assert.throws(() => position.assertAt('prefix-one'), assert.AssertionError);
+    await position.advance(400);
+    position.assertAt('old-entry');
+  });
+}
+
+test('E02 positioned global hit carries its host position through the destination page', async t => {
+  const { f, root } = await globalSearch(t, { result: 'older body' });
+  const destination = root.nodes().find(node => node.type === 'SessionDetailPage');
+  assert.ok(destination);
+  const page = paint(t, 'SessionDetailPage', destination.args[0]);
+  const position = transcriptPosition(t, page);
+  for (let pass = 0; pass < 6; pass++) await position.advance();
+  position.assertAt('old-entry');
+  const request = f.rpc('sessions.page')[0];
+  assert.equal(request.hostId, 'H2');
+  assert.deepEqual(request.params, { sessionId: 'S', before: 80, from: 4 },
+    'iOS SessionModel.loadThrough forwards the search position in the first history request');
+});
+
+for (const width of [390, 1024]) test(`E02 project result opens its owning H2/mobile details at width ${width}`, async t => {
+  const { f, root } = await globalSearch(t, { width, result: 'project' });
+  const page = render('Index', {}, { view: root.instance });
+  assert.ok(!page.nodes().some(node => node.type === 'Search'), 'project selection leaves search for project details');
+  visible(page, 'mobile');
+  visible(page, '/mobile');
+  visible(page, 'Target search');
+  absent(page, 'Other computer session');
+  assert.equal(f.rpc('sessions.open').length, 0);
+  await click(page, 'Back');
+  assert.ok(page.nodes().some(node => node.type === 'GlobalSearchPage'), 'project Back returns to search');
+});
+
+for (const result of ['title', 'older body']) test(`E02 ${result} Back returns to the source search`, async t => {
+  const { f, root } = await globalSearch(t, { result });
+  const destination = root.nodes().find(node => node.type === 'SessionDetailPage');
+  assert.ok(destination);
+  const page = paint(t, 'SessionDetailPage', destination.args[0]);
+  const position = transcriptPosition(t, page);
+  for (let pass = 0; pass < 6; pass++) await position.advance();
+  await click(page, 'Back');
+  root.refresh();
+  assert.equal(f.store.activeSessionId, null);
+  assert.ok(root.nodes().some(node => node.type === 'GlobalSearchPage'), 'popping a search destination restores SearchView');
+});
+
+// iOS SearchView:50-68 uses HostModel.userSessions (origin=user); tasks are
+// reached via Home/Overview in E01.
+for (const scope of ['Sessions', 'Conversations']) test(`E02 ${scope} excludes workflow task sessions`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  f.store.closeSession();
+  f.addHost('H2');
+  for (const hostId of ['H', 'H2']) {
+    const wire = f.clients.get(hostId).wire;
+    f.store.receiveUpdate(hostId, response(wire, wire.listSessions(), [rawSession(), rawSession({
+      id: 'step-session', title: 'Taskneedle', origin: 'task',
+      task: { taskId: 'task-1', stepId: 'review', roundId: 'round-1' },
+    })]));
   }
+  seedTask(f, 'H2');
+  f.store.selectedHostId = null;
+  f.replies.set('routines.list', () => ({ routines: [], problem: null }));
+  f.replies.set('artifacts.list', () => []);
+  f.replies.set('sessions.search', () => ({ hits: [{ sessionId: 'step-session', entryId: 'task-entry',
+    pos: 4, role: 'user', snippet: 'Taskneedle', matches: 1 }], indexing: null }));
+  const ui = await screen(t, 'GlobalSearchPage', { store: f.store });
+  ui.instance.aboutToAppear(); await settle(); ui.refresh();
+  const tab = ui.texts().find(label => label === scope || label.startsWith(`${scope}  `));
+  assert.ok(tab); await click(ui, tab);
+  change(ui, 'Search', 'Taskneedle');
+  t.mock.timers.tick(300); await settle(); ui.refresh();
+  assert.ok(!ui.nodes().some(node => ['Text', 'Span'].includes(node.type) && node.args[0] === 'Taskneedle'),
+    'task-owned sessions must be excluded from global search results');
+  absent(ui, 'Review task');
+  assert.ok(ui.texts().some(text => /No matches|No results for/.test(text)), 'search shows an empty-result state');
+  assert.equal(f.rpc('sessions.open').length, 0);
+});
+
+test('E02 legacy unknown_method searches the saved thread and opens H2/S without a positioned target', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { entries: [human('cached-hit', 'Other host has no matching text')] });
+  f.store.closeSession();
+  const wire = f.addHost('H2');
+  const snapshot = { session: rawSession({ title: 'Saved legacy session' }),
+    entries: [human('cached-hit', 'Legacyneedle in a saved user message')], seq: 0 };
+  f.store.receiveUpdate('H2', response(wire, wire.snapshotSession('S'), snapshot));
+  const files = new Map();
+  const cache = new DeviceCache('/e02-cache', {
+    read: path => files.get(path),
+    write: (path, text) => files.set(path, text),
+    remove(path, recursive) {
+      for (const key of files.keys()) if (key === path || recursive && key.startsWith(path + '/')) files.delete(key);
+    },
+    list: path => [...files.keys()].filter(key => key.startsWith(path + '/') && !key.slice(path.length + 1).includes('/')),
+    size: path => [...files].filter(([key]) => key === path || key.startsWith(path + '/'))
+      .reduce((total, [, text]) => total + Buffer.byteLength(text), 0),
+  });
+  t.after(() => cache.close());
+  for (const hostId of ['H', 'H2']) {
+    cache.saveLists(hostId, () => ({ savedAt: 1, sessions: f.store.sessions.filter(session => session.hostId === hostId) }));
+    cache.saveThread(hostId, 'S', () => ({ savedAt: 1, thread: f.store.getThread(`${hostId}/S`) }));
+  }
+  cache.flush();
+  assert.equal(cache.thread('H2', 'S').thread.entries[0].text, 'Legacyneedle in a saved user message');
+  assert.equal(cache.thread('H', 'S').thread.entries[0].text, 'Other host has no matching text');
+  f.store.deviceCache = cache;
+  f.store.threads = {};
+  f.store.selectedHostId = null;
+  f.replies.set('routines.list', () => ({ routines: [], problem: null }));
+  f.replies.set('artifacts.list', () => []);
+  f.replies.set('sessions.search', () => ({ hits: [], indexing: null }));
+  const latest = Array.from({ length: 8 }, (_, index) => human(`live-${index}`, `Live message ${index}`));
+  const client = new HostSessions('H2', 'Desktop H2', async json => {
+    const request = JSON.parse(json);
+    f.calls.push({ hostId: 'H2', ...request });
+    if (request.method === 'sessions.search') {
+      client.receive({ type: 'error', id: request.id, error: { code: 'unknown_method', message: 'Search is unavailable' } });
+      return;
+    }
+    const result = f.replies.has(request.method) ? await f.replies.get(request.method)(request, 'H2') :
+      request.method === 'sessions.open' ? { session: snapshot.session, entries: latest, seq: 0, older: 80 } : null;
+    client.receive({ type: 'response', id: request.id, result });
+  }, update => f.store.receiveUpdate('H2', update));
+  f.clients.get('H2').close();
+  f.clients.set('H2', client); f.store.clients.set('H2', client);
+  client.wire.identify('Desktop H2', 'phone', false);
+  const root = await screen(t, 'Index', { store: f.store, overlayRoute: 'search' }, { shallow: true });
+  const search = root.nodes().find(node => node.type === 'GlobalSearchPage');
+  const ui = await screen(t, 'GlobalSearchPage', search.args[0]);
+  ui.instance.aboutToAppear(); await settle(); ui.refresh();
+  await click(ui, 'Conversations');
+  change(ui, 'Search', 'Legacyneedle');
+  t.mock.timers.tick(300); await settle(); ui.refresh();
+  assert.deepEqual(f.rpc('sessions.search').map(call => [call.hostId, call.params.query]).sort(),
+    [['H', 'Legacyneedle'], ['H2', 'Legacyneedle']]);
+  const hit = ui.nodes().find(node => ['Text', 'Span'].includes(node.type) && node.args[0] === 'Saved legacy session');
+  assert.ok(hit, 'unknown_method must expose the matching saved conversation');
+  assertSearchSnippetMarked(ui, hit, 'Legacyneedle');
+  await ui.click(hit); await settle(); root.refresh();
+  const destination = root.nodes().find(node => node.type === 'SessionDetailPage');
+  assert.ok(destination);
+  assert.equal(destination.args[0].sessionId, 'H2/S');
+  const page = paint(t, 'SessionDetailPage', destination.args[0]);
+  const position = transcriptPosition(t, page);
+  for (let pass = 0; pass < 6; pass++) await position.advance();
+  assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
+  assert.equal(f.rpc('sessions.page').length, 0, 'a saved match has no historical entry or position target');
+  assert.equal(position.entry('live-7').visible, true);
 });
 
 for (const source of ['routine run', 'task timeline', 'task flowchart', 'pending round']) for (const associated of [false, true]) {

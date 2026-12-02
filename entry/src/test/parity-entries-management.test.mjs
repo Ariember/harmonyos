@@ -6,6 +6,7 @@ import { fixture, screen, visible, absent, click, change, settle, agent, human, 
 import { seedTask, taskSession } from './parity/entries-records.mjs';
 import { notificationChoices } from './parity/entries-notification-choices.mjs';
 import { nativeBoundary } from './parity/workspace-native.mjs';
+import { bottomFixture, bottomNodes, bottomText, bottomClick, expectBottom } from './parity/bottom-fixture.mjs';
 
 async function detail(t, options = {}, boundary) {
   const f = fixture(t, options);
@@ -66,13 +67,123 @@ test('M02 child navigates to same-host parent and hides independent management',
   assert.deepEqual(f.routes, ['H/parent']);
 });
 
-test('M03 subagent title identifies owner and composer is read-only', async t => {
-  const f = await detail(t, { session: { origin: 'subagent', parentId: 'parent', status: 'running' } });
-  visible(f.ui, 'Subagent');
-  assert.equal(f.ui.nodes().filter(node => node.type === 'TextArea').length, 0);
+async function subagent(t, session, online = true) {
+  const f = await bottomFixture(t, ['subagent', ...(online ? [] : ['offline'])], { session });
+  f.addHost('H2');
+  summaryEvent(f, rawSession({ origin: 'subagent', parentId: 'parent', title: 'Other child' }), 'H2');
+  summaryEvent(f, rawSession({ id: 'parent', title: 'Other parent' }), 'H2');
+  f.store.selectedHostId = 'H2';
+  await f.ui.settle();
+  return f;
+}
+
+function bottomControl(ui, label) {
+  return bottomNodes(ui).find(node => node.args[0] === label || node.attrs.accessibilityText === label);
+}
+
+function isEnabled(node) {
+  for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
+    if (ancestor.attrs?.enabled === false) return false;
+  }
+  return true;
+}
+
+function contextLine(ui, label, tokens, percent) {
+  let line = ui.find(label);
+  assert.ok(line, `Context shows ${label}`);
+  while (line && line.type !== 'Row') line = line.parent;
+  assert.ok(line, `${label} has its own value row`);
+  const values = descendants(line).filter(node => ['Text', 'Span'].includes(node.type)).map(node => node.args[0]);
+  assert.ok(values.includes(String(tokens)), `${label} shows ${tokens} tokens`);
+  assert.ok(values.includes(percent), `${label} shows ${percent}`);
+}
+
+for (const parentId of [undefined, 'parent']) test(`M03 ordinary title opens its menu parent=${parentId ?? 'none'}`, async t => {
+  const f = await detail(t, { session: { origin: 'user', parentId } });
   await click(f.ui, 'Search repair');
-  absent(f.ui, 'Rename…'); absent(f.ui, 'Archive');
+  visible(f.ui, 'Rename…');
 });
+
+test('M03 subagent title shows its owner and tapping it never opens the ordinary menu', async t => {
+  const { ui } = await subagent(t, { status: 'ready' });
+  const title = ui.find('Search repair');
+  assert.ok(title, 'the child title is visible');
+  let header = title;
+  while (header && header.type !== 'SessionHeader') header = header.parent;
+  assert.ok(header, 'the child title belongs to the session header');
+  const heading = descendants(header).filter(node => ['Text', 'Span'].includes(node.type))
+    .map(node => node.args[0]).join(' ').replace(/\s+/g, ' ');
+  // SessionScreen's subagent title is a passive SessionTitleLabel. Dispatch any
+  // installed handler to catch an accidental ordinary menu, otherwise a tap is inert.
+  let target = title;
+  while (target?.attrs && !target.attrs.onClick && !target.attrs.bindMenu) target = target.parent;
+  if (target?.attrs) await ui.click(title);
+  absent(ui, 'Rename…'); absent(ui, 'Archive');
+  assert.ok(!ui.nodes().some(node => node.type === 'Menu'), 'the subagent title has no session menu');
+  assert.match(heading, /Sub-agent of Parent session/);
+  assert.ok(!heading.includes('Other parent'), 'the title resolves its parent on H');
+});
+
+test('M03 subagent bottom identifies its same-host parent and is read-only', async t => {
+  const { ui } = await subagent(t, { status: 'ready' });
+  expectBottom(ui, 'subagent');
+  const text = bottomText(ui);
+  assert.ok(text.includes('Search repair') && text.includes('sub-agent of Parent session'));
+  assert.ok(text.includes('Done') && !text.includes('Other child') && !text.includes('Other parent'));
+});
+
+// A missing SubagentInfo is valid on older hosts. When present, its canCancel
+// and stateKnown fields are required by the fixed iOS decoder.
+for (const status of ['running', 'awaiting_permission', 'starting', 'ready', 'failed', 'closed', 'auth_required']) {
+  for (const canCancel of [undefined, false, true]) for (const online of [false, true]) {
+    test(`M03 Stop status=${status} canCancel=${canCancel ?? 'unset'} online=${online}`, async t => {
+      const f = await subagent(t, { status, usage: { used: 25, size: 100 },
+        ...(canCancel === undefined ? {} : { subagent: { canCancel, stateKnown: true } }) }, online);
+      const stop = bottomControl(f.ui, 'Stop');
+      const offered = ['running', 'awaiting_permission'].includes(status) && canCancel !== false;
+      assert.equal(Boolean(stop), offered, 'only cancellable running states offer Stop in the bottom bar');
+      const contextShown = Boolean(bottomControl(f.ui, '25%'));
+      if (offered) {
+        assert.equal(isEnabled(stop), online, 'Stop is disabled while the source host is offline');
+        await bottomClick(f.ui, 'Stop');
+      }
+      assert.deepEqual(f.rpc('sessions.cancel').map(call => [call.hostId, call.params]),
+        offered && online ? [['H', { sessionId: 'S' }]] : [], 'Stop targets the raw child ID on its source host');
+      assert.equal(contextShown, !offered, 'valid context appears when the Stop condition is false');
+      assert.equal(bottomNodes(f.ui).filter(node => node.type === 'TextArea').length, 0, 'subagents have no message editor');
+      const state = ['running', 'awaiting_permission'].includes(status) ? 'Running' : status === 'failed' ? 'Failed' : 'Done';
+      assert.ok(bottomText(f.ui).includes(state), `the bottom reports ${state}`);
+    });
+  }
+}
+
+for (const [name, usage] of [['missing', undefined], ['null', null], ['zero size', { used: 25, size: 0 }],
+  ['negative size', { used: 25, size: -1 }]]) {
+  for (const status of ['ready', 'running']) test(`M03 ${status} hides context for ${name}`, async t => {
+    const { ui } = await subagent(t, { status, usage, subagent: { canCancel: false, stateKnown: true } });
+    assert.equal(Boolean(bottomControl(ui, 'Stop')), false, 'Stop is absent when canCancel is false');
+    assert.ok(!bottomNodes(ui).some(node => /\d+%/.test(String(node.args[0])) || /Context.*used/.test(node.attrs.accessibilityText ?? '')),
+      'a context percentage needs usage.size > 0');
+    assert.equal(bottomNodes(ui).filter(node => node.type === 'TextArea').length, 0);
+  });
+}
+
+for (const [used, size, percent, remaining, remainingPercent] of [
+  [25, 100, '25%', 75, '75%'], [0, 100, '0%', 100, '100%'], [125, 100, '125%', 0, '0%'],
+]) for (const status of ['starting', 'ready', 'failed', 'running', 'awaiting_permission']) for (const online of [false, true]) {
+  test(`M03 context ${used}/${size} status=${status} canCancel=false online=${online}`, async t => {
+    const f = await subagent(t, { status, usage: { used, size }, subagent: { canCancel: false, stateKnown: true } }, online);
+    assert.equal(Boolean(bottomControl(f.ui, 'Stop')), false, 'Stop is absent when canCancel is false');
+    assert.ok(bottomControl(f.ui, percent), `the bottom exposes ${percent} from the child session usage`);
+    const editors = bottomNodes(f.ui).filter(node => node.type === 'TextArea').length;
+    await bottomClick(f.ui, percent);
+    visible(f.ui, 'Context');
+    contextLine(f.ui, 'Used', used, percent);
+    contextLine(f.ui, 'Remaining', remaining, remainingPercent);
+    assert.equal(editors, 0, 'the percentage replaces the child composer');
+    assert.equal(f.rpc('sessions.context').length, 0, 'subagent context reads its reported usage without requesting a breakdown');
+  });
+}
 
 for (const entry of ['title', 'breadcrumb']) for (const existingTask of [false, true]) {
   test(`M04 task step ${entry} returns to task-1 with existingTask=${existingTask}`, async t => {
