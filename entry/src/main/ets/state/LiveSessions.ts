@@ -1,14 +1,26 @@
 import type {
-  AgentQuestion, ArtifactSummary, AttachmentRecord, ConfigChoice, DiffFile, DiffLine, LastRequest, OutputSpeed,
-  OutputSpeedReading, OutputSpeedSample, OutputSpeedTotals, PermissionOption, PlanStep, PromptCacheDrop,
-  PromptCacheDropReason, QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage,
-  SessionCommand, SessionConfig, SessionCost, SessionPromptCache, SessionStatus, SessionSummary, SessionThread,
+  AgentQuestion, ArtifactSummary, AttachmentRecord, BotChangeDecision, BotChanges, BotChannelBindingPatch,
+  BotChannelConfigPatch, BotChannelTestResult, BotChannelView, BotDispatchParams, BotDraft, BotHostTarget,
+  BotList, BotPairingCode, BotRequest, BotRoutineSummary, BotSendMainResult, BotView, BotWorkspaceFileContent,
+  BotWorkspaceList, ConfigChoice, DiffFile, DiffLine, LastRequest, OutputSpeed, OutputSpeedReading,
+  OutputSpeedSample, OutputSpeedTotals, PermissionOption, PlanStep, PromptCacheDrop, PromptCacheDropReason,
+  QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, SessionCommand, SessionConfig,
+  SessionCost, SessionOrigin, SessionPromptCache, SessionStatus, SessionSummary, SessionThread,
   SessionTokenTotals, SessionUsage, ThreadEntry, ToolKind,
-} from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
+} from '../../../../../kettu_kit/src/main/ets/index';
+import {
+  encodeBotChanges, encodeBotChannelBindingPatch, encodeBotChannelConfigPatch, encodeBotDispatchParams,
+  encodeBotDraft, parseAgentStartOptions, parseBotChangeEntry, parseBotChannelTestResult, parseBotChannelView,
+  parseBotDispatchEntry, parseBotHandoffEntry, parseBotHostTargets, parseBotList, parseBotPairingCode,
+  parseBotRequest, parseBotRoutines, parseBotSendMainResult, parseBotSessionRef, parseBotView,
+  parseBotWorkspaceFileContent, parseBotWorkspaceList,
+} from './BotProtocol';
+import type { AgentStartOptions } from './BotProtocol';
 import { messageContent, OptimisticSend } from './OptimisticSend';
 import type { OptimisticReceipt } from './OptimisticSend';
 
-export type { AttachmentRecord } from '../../../../../kettu_kit/src/main/ets/model/DomainModels';
+export type { AttachmentRecord } from '../../../../../kettu_kit/src/main/ets/index';
+export type { AgentStartOptions } from './BotProtocol';
 
 type WireObject = Record<string, unknown>;
 
@@ -95,11 +107,31 @@ export interface LiveSessionUpdate {
   artifactBytes?: string;
   artifactsChanged?: boolean;
   sessions?: SessionSummary[];
+  botSessions?: SessionSummary[];
   summary?: SessionSummary;
   thread?: SessionThread;
   agents?: LiveAgent[];
+  agentStartOptions?: AgentStartOptions[];
   conversationSearch?: ConversationSearch;
   routines?: SearchRoutine[];
+  botRoutines?: BotRoutineSummary[];
+  botList?: BotList;
+  botChanged?: BotView;
+  botRemovedId?: string;
+  botRequest?: BotRequest;
+  botChannels?: BotChannelView[];
+  botChannel?: BotChannelView;
+  botTargets?: BotHostTarget[];
+  botWorkspaceList?: BotWorkspaceList;
+  botWorkspaceFile?: BotWorkspaceFileContent;
+  botWorkspaceRemoved?: number;
+  botWorkspaceRevealed?: boolean;
+  botSendMain?: BotSendMainResult;
+  botDetached?: boolean;
+  botArchivedCount?: number;
+  botChannelTest?: BotChannelTestResult;
+  botPairingCode?: BotPairingCode;
+  botAvatarDataUrl?: string | null;
   // A project registered on the host, from projects.list.
   folderListing?: HostFolderListing;
   driveRoots?: string[];
@@ -519,6 +551,18 @@ function mapEntry(raw: WireObject, sessionId: string): ThreadEntry | null {
   if (raw.kind === 'memory' || raw.kind === 'memory_write') {
     return { id, kind: 'memory', createdAt, text: text(raw.summary) || text(raw.title) };
   }
+  if (raw.kind === 'bot_dispatch') {
+    const botDispatch = parseBotDispatchEntry(raw);
+    if (botDispatch !== undefined) return { id, kind: 'bot_dispatch', createdAt, botDispatch };
+  }
+  if (raw.kind === 'bot_handoff') {
+    const botHandoff = parseBotHandoffEntry(raw);
+    if (botHandoff !== undefined) return { id, kind: 'bot_handoff', createdAt, botHandoff };
+  }
+  if (raw.kind === 'bot_change') {
+    const botChange = parseBotChangeEntry(raw);
+    if (botChange !== undefined) return { id, kind: 'bot_change', createdAt, botChange };
+  }
   if (['artifact', 'workflow', 'task', 'bot', 'bot_work', 'ui', 'genui', 'browser_origin',
     'computer_app', 'computer_setup'].includes(text(raw.kind))) {
     return { id, kind: 'unsupported', createdAt, text: text(raw.kind) };
@@ -651,6 +695,98 @@ export class LiveSessions {
 
   listRoutines(): LiveSessionRequest { return this.request('routines.list'); }
 
+  updateRoutineEnabled(routineId: string, enabled: boolean): LiveSessionRequest {
+    return this.request('routines.update', { routineId: identifier(routineId), changes: { enabled } });
+  }
+
+  listAgents(): LiveSessionRequest { return this.request('agents.list'); }
+  listAgentOptions(): LiveSessionRequest { return this.request('agents.options'); }
+
+  // MARK: Bots RPCs (mirroring KettuKit HostClient+Bots.swift)
+  listBots(): LiveSessionRequest { return this.request('bots.list'); }
+  createBot(draft: BotDraft): LiveSessionRequest { return this.request('bots.create', encodeBotDraft(draft)); }
+  updateBot(botId: string, changes: BotChanges): LiveSessionRequest {
+    return this.request('bots.update', { botId: identifier(botId), changes: encodeBotChanges(changes) });
+  }
+  deleteBot(botId: string, keepSessions: boolean = true): LiveSessionRequest {
+    return this.request('bots.delete', { botId: identifier(botId), keepSessions });
+  }
+  resetBotMain(botId: string): LiveSessionRequest {
+    return this.request('bots.resetMain', { botId: identifier(botId) });
+  }
+  listBotTargets(botId?: string): LiveSessionRequest {
+    const params: WireObject = {};
+    if (botId !== undefined && botId.length > 0) params.botId = botId;
+    return this.request('bots.listTargets', params);
+  }
+  botWorkspaceList(botId: string, path?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (path !== undefined && path.length > 0) params.path = path;
+    return this.request('bots.workspaceList', params);
+  }
+  botWorkspaceRead(botId: string, path: string): LiveSessionRequest {
+    return this.request('bots.workspaceRead', { botId: identifier(botId), path });
+  }
+  botWorkspaceClean(botId: string, path?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (path !== undefined && path.length > 0) params.path = path;
+    return this.request('bots.workspaceClean', params);
+  }
+  botWorkspaceReveal(botId: string, path?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId) };
+    if (path !== undefined && path.length > 0) params.path = path;
+    return this.request('bots.workspaceReveal', params);
+  }
+  sendBotMain(botId: string, textValue: string, sourceSessionId?: string, sourceHostId?: string): LiveSessionRequest {
+    const params: WireObject = { botId: identifier(botId), text: textValue };
+    if (sourceSessionId !== undefined) params.sourceSessionId = sourceSessionId;
+    if (sourceHostId !== undefined) params.sourceHostId = sourceHostId;
+    return this.request('bots.sendMain', params);
+  }
+  setBotPaused(botId: string, paused: boolean): LiveSessionRequest {
+    return this.request('bots.setPaused', { botId: identifier(botId), paused });
+  }
+  detachBotSession(sessionId: string): LiveSessionRequest {
+    return this.request('bots.detachSession', { sessionId: identifier(sessionId) });
+  }
+  dispatchBot(params: BotDispatchParams): LiveSessionRequest {
+    return this.request('bots.dispatch', encodeBotDispatchParams(params));
+  }
+  retryPendingBotRequest(requestId: string): LiveSessionRequest {
+    return this.request('bots.retryPending', { requestId: identifier(requestId) });
+  }
+  cancelBotRequest(requestId: string): LiveSessionRequest {
+    return this.request('bots.cancelRequest', { requestId: identifier(requestId) });
+  }
+  archiveDoneBotRequests(botId: string): LiveSessionRequest {
+    return this.request('bots.archiveDone', { botId: identifier(botId) });
+  }
+  answerBotChange(sessionId: string, entryId: string, decision: BotChangeDecision, keepSessions?: boolean): LiveSessionRequest {
+    const params: WireObject = { sessionId: identifier(sessionId), entryId: identifier(entryId), decision };
+    if (keepSessions !== undefined) params.keepSessions = keepSessions;
+    return this.request('bots.answerChange', params);
+  }
+  listBotChannels(): LiveSessionRequest { return this.request('bots.channelsList'); }
+  configureBotChannel(channelKey: string, config: BotChannelConfigPatch): LiveSessionRequest {
+    return this.request('bots.channelConfigure', { channelKey: identifier(channelKey), config: encodeBotChannelConfigPatch(config) });
+  }
+  bindBotChannel(botId: string, channelKey: string, binding: BotChannelBindingPatch): LiveSessionRequest {
+    return this.request('bots.channelBind', {
+      botId: identifier(botId),
+      channelKey: identifier(channelKey),
+      binding: encodeBotChannelBindingPatch(binding),
+    });
+  }
+  testBotChannel(channelKey: string): LiveSessionRequest {
+    return this.request('bots.channelTest', { channelKey: identifier(channelKey) });
+  }
+  startBotChannelPairing(channelKey: string): LiveSessionRequest {
+    return this.request('bots.channelPairStart', { channelKey: identifier(channelKey) });
+  }
+  readBotAvatar(botId: string): LiveSessionRequest {
+    return this.request('bots.readAvatar', { botId: identifier(botId) });
+  }
+
   hostInfo(): LiveSessionRequest { return this.request('host.info'); }
   sharingStatus(): LiveSessionRequest { return this.request('sharing.status'); }
 
@@ -669,8 +805,6 @@ export class LiveSessions {
   changeArtifact(id: string, method: 'rename' | 'delete' | 'undelete', title?: string): LiveSessionRequest {
     return this.request('artifacts.' + method, title === undefined ? { id } : { id, title });
   }
-
-  listAgents(): LiveSessionRequest { return this.request('agents.list'); }
 
   createSession(agentId: string, projectPath: string | null, options: Record<string, string | boolean> = {},
     promptText?: string, preparedId?: string, attachments: AttachmentRecord[] = []): LiveSessionRequest {
@@ -878,6 +1012,27 @@ export class LiveSessions {
       const event = raw.type === 'event' ? object(raw.event) : raw;
       if (event.type === 'sharing.changed') return { publishedMarks: publishedMarks(event.status) };
       if (event.type === 'artifacts.changed') return { artifactsChanged: true };
+      if (event.type === 'bot.changed') {
+        const bot = parseBotView(event.bot, this.hostId);
+        return bot !== undefined ? { botChanged: bot } : {};
+      }
+      if (event.type === 'bot.removed') {
+        const botId = text(event.botId);
+        return botId.length > 0 ? { botRemovedId: botId } : {};
+      }
+      if (event.type === 'bot.request') {
+        const req = parseBotRequest(event.request, this.hostId);
+        return req !== undefined ? { botRequest: req } : {};
+      }
+      if (event.type === 'bot.channelsChanged') {
+        const channels: BotChannelView[] = [];
+        for (const item of Array.isArray(event.channels) ? event.channels : []) {
+          const parsed = parseBotChannelView(item, this.hostId);
+          if (parsed !== undefined) channels.push(parsed);
+        }
+        return { botChannels: channels };
+      }
+      if (event.type === 'bot.hostOnline') return {};
       if (event.type === 'session.summary' || event.type === 'session.removed') {
         this.applyListEvent(this.summaries, event);
         for (const pending of this.pending.values()) {
@@ -889,14 +1044,14 @@ export class LiveSessions {
           this.threads.delete(removedSessionId);
           this.optimistic.delete(removedSessionId);
           this.buffered.delete(removedSessionId);
-          return { sessions: this.sessionList(), removedSessionId };
+          return { sessions: this.sessionList(), botSessions: this.botSessionList(), removedSessionId };
         }
         const summary = object(event.summary);
         const current = this.threads.get(identifier(summary.id));
         if (current !== undefined) {
           this.threads.set(identifier(summary.id), { ...current, session: { ...current.session, ...summary } });
         }
-        return { sessions: this.sessionList(), summary: this.mapSummary(object(event.summary)) };
+        return { sessions: this.sessionList(), botSessions: this.botSessionList(), summary: this.mapSummary(object(event.summary)) };
       }
       if (event.type === 'session.patches') {
         const batch = object(event.batch);
@@ -955,7 +1110,79 @@ export class LiveSessions {
         return { id: identifier(routine.id), hostId: this.hostId, name: routine.name,
           prompt: routine.prompt, enabled: routine.enabled };
       });
-      return { routines };
+      return { routines, botRoutines: parseBotRoutines(result, this.hostId) };
+    }
+    if (request.method === 'agents.options') {
+      return { agentStartOptions: parseAgentStartOptions(result) };
+    }
+    if (request.method === 'bots.list') {
+      return { botList: parseBotList(result, this.hostId) };
+    }
+    if (request.method === 'bots.create' || request.method === 'bots.update' ||
+        request.method === 'bots.resetMain' || request.method === 'bots.setPaused' ||
+        request.method === 'bots.channelBind') {
+      const bot = parseBotView(result, this.hostId);
+      return bot !== undefined ? { botChanged: bot } : {};
+    }
+    if (request.method === 'bots.delete') {
+      return { botRemovedId: text(request.params.botId) };
+    }
+    if (request.method === 'bots.listTargets') {
+      return { botTargets: parseBotHostTargets(result) };
+    }
+    if (request.method === 'bots.workspaceList') {
+      return { botWorkspaceList: parseBotWorkspaceList(result, text(request.params.botId)) };
+    }
+    if (request.method === 'bots.workspaceRead') {
+      return { botWorkspaceFile: parseBotWorkspaceFileContent(result) };
+    }
+    if (request.method === 'bots.workspaceClean') {
+      const raw = optionalObject(result);
+      return { botWorkspaceRemoved: Math.max(0, Math.round(number(raw?.removed, 0))) };
+    }
+    if (request.method === 'bots.workspaceReveal') {
+      const raw = optionalObject(result);
+      return { botWorkspaceRevealed: raw?.ok === true };
+    }
+    if (request.method === 'bots.sendMain') {
+      const sent = parseBotSendMainResult(result, this.hostId);
+      return sent !== undefined ? { botSendMain: sent, botChanged: sent.bot } : {};
+    }
+    if (request.method === 'bots.detachSession') {
+      const raw = optionalObject(result);
+      return { botDetached: raw?.ok !== false };
+    }
+    if (request.method === 'bots.dispatch' || request.method === 'bots.retryPending' ||
+        request.method === 'bots.cancelRequest') {
+      const req = parseBotRequest(result, this.hostId);
+      return req !== undefined ? { botRequest: req } : {};
+    }
+    if (request.method === 'bots.archiveDone') {
+      const raw = optionalObject(result);
+      return { botArchivedCount: Math.max(0, Math.round(number(raw?.archived, 0))) };
+    }
+    if (request.method === 'bots.channelsList') {
+      const channels: BotChannelView[] = [];
+      for (const item of Array.isArray(result) ? result : []) {
+        const parsed = parseBotChannelView(item, this.hostId);
+        if (parsed !== undefined) channels.push(parsed);
+      }
+      return { botChannels: channels };
+    }
+    if (request.method === 'bots.channelConfigure') {
+      const ch = parseBotChannelView(result, this.hostId);
+      return ch !== undefined ? { botChannel: ch } : {};
+    }
+    if (request.method === 'bots.channelTest') {
+      return { botChannelTest: parseBotChannelTestResult(result) };
+    }
+    if (request.method === 'bots.channelPairStart') {
+      return { botPairingCode: parseBotPairingCode(result) };
+    }
+    if (request.method === 'bots.readAvatar') {
+      if (result === null || result === undefined) return { botAvatarDataUrl: null };
+      const raw = optionalObject(result);
+      return { botAvatarDataUrl: typeof raw?.dataUrl === 'string' ? raw.dataUrl : null };
     }
     if (request.method === 'host.info') return { publishes: object(result).sharing === true };
     if (request.method === 'sharing.status') return { publishedMarks: publishedMarks(result) };
@@ -1013,7 +1240,7 @@ export class LiveSessions {
       for (const event of pending.listEvents) this.applyListEvent(summaries, event);
       this.summaries = summaries;
       this.latestListId = request.id;
-      return { sessions: this.sessionList() };
+      return { sessions: this.sessionList(), botSessions: this.botSessionList() };
     }
     if (request.method === 'agents.list') {
       const agents: LiveAgent[] = [];
@@ -1029,7 +1256,7 @@ export class LiveSessions {
           (pkg.installed !== false || (agent.cli !== undefined && agent.cli !== null))) agents.push({ id, name });
       }
       this.agentNames = names;
-      return { agents, sessions: this.sessionList() };
+      return { agents, sessions: this.sessionList(), botSessions: this.botSessionList() };
     }
     if (request.method === 'sessions.create') {
       const raw = object(result);
@@ -1183,7 +1410,7 @@ export class LiveSessions {
     const summary = this.mapSummary(merged);
     this.threads.set(sessionId, raw);
     this.summaries.set(sessionId, merged);
-    return { thread, summary, sessions: this.sessionList() };
+    return { thread, summary, sessions: this.sessionList(), botSessions: this.botSessionList() };
   }
 
   private applyListEvent(summaries: Map<string, WireObject>, event: WireObject): void {
@@ -1204,6 +1431,18 @@ export class LiveSessions {
     return sessions;
   }
 
+  private botSessionList(): SessionSummary[] {
+    const sessions: SessionSummary[] = [];
+    for (const summary of this.summaries.values()) {
+      if (summary.prepared != null) continue;
+      if (summary.origin === 'bot_main' || summary.origin === 'bot_work') {
+        if (summary.origin === 'bot_main' && summary.archivedAt != null) continue;
+        sessions.push(this.mapSummary(summary));
+      }
+    }
+    return sessions;
+  }
+
   private mapSummary(raw: WireObject): SessionSummary {
     const id = identifier(raw.id);
     const agentId = identifier(raw.agentId);
@@ -1215,6 +1454,13 @@ export class LiveSessions {
     const usage = raw.usage === undefined || raw.usage === null ? {} : object(raw.usage);
     const limit = number(usage.size);
     const cache = mapPromptCache(raw.cache ?? usage.cache);
+    const rawOrigin = text(raw.origin);
+    const origin: SessionOrigin | undefined =
+      rawOrigin === 'user' || rawOrigin === 'subagent' || rawOrigin === 'routine' ||
+      rawOrigin === 'task' || rawOrigin === 'bot_main' || rawOrigin === 'bot_work'
+        ? rawOrigin : (rawOrigin.length > 0 ? 'unknown' : undefined);
+    const bot = parseBotSessionRef(raw.bot);
+    const archivedAt = optionalNumber(raw.archivedAt);
     return {
       id, hostId: this.hostId, hostName: this.hostName,
       title: text(raw.title) || projectName || agentId, projectName, projectPath,
@@ -1226,6 +1472,7 @@ export class LiveSessions {
       cache,
       updatedAt: number(raw.updatedAt), startedAt: number(raw.turnStartedAt) || undefined,
       unread: raw.attention === 'unread', pinned: raw.pinnedAt != null,
+      origin, bot, archivedAt,
     };
   }
 }

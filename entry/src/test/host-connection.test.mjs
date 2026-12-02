@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../kettu_kit/src/main/ets/index.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
 
 const read = path => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 const source = path => stripTypeScriptTypes(read(path).replace(/^@Observed\r?\n/gm, ''))
@@ -275,7 +276,7 @@ function storeFixture() {
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
-  const deps = { ...kit, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
+  const deps = { ...kit, HostCallError, AccountPairing: Pairing, LiveHost, accountSession: account, relayRegions: regions,
     HarmonyTransportDialer: class {},
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
     deviceKey: () => f.key(), deviceInfo: { marketName: 'Test', osFullName: 'HarmonyOS' },

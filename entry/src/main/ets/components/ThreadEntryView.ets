@@ -1,16 +1,21 @@
 import { stepTime } from '@kettu/kit';
 import type { AttachmentRecord, ConversationRow, QuestionAnswer, QuestionResult } from '@kettu/kit';
+import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import { ApprovalCard } from './ApprovalCard';
+import { BotChangeCard, BotDispatchCard, BotHandoffRow } from './BotThreadCards';
 import { KettuIcon } from './KettuIcon';
 import { MarkdownText } from './MarkdownText';
 import { QuestionCard } from './QuestionCard';
 
 @Component
 export struct ThreadEntryView {
+  @ObjectLink store: AppStore;
+  @Prop sessionId: string = '';
+  @Prop hostId: string = '';
   @Prop row: ConversationRow;
   @Prop anchorId: string = '';
   @Prop @Watch('revealSearchHit') searchTarget: boolean = false;
@@ -18,10 +23,13 @@ export struct ThreadEntryView {
   @Prop strings: KettuStrings;
   @Prop textSizeIndex: number = 2;
   @Prop online: boolean = true;
+  @Prop isDark: boolean = false;
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
   onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
+  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
 
   aboutToAppear(): void { this.revealSearchHit(); }
 
@@ -104,6 +112,37 @@ export struct ThreadEntryView {
         Text(sessionStrings(this.strings.language).compacted).fontColor(this.palette.threadMuted)
           .fontSize(scaledFont(12, this.textSizeIndex)).padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(12).backgroundColor(this.palette.subtle);
+      } else if (this.row.entries[0].kind === 'bot_dispatch' && this.row.entries[0].botDispatch !== undefined) {
+        BotDispatchCard({
+          store: this.store,
+          hostId: this.hostId,
+          entry: this.row.entries[0].botDispatch,
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+          onOpenSession: (fid: string): void => this.onOpenSession(fid),
+        });
+      } else if (this.row.entries[0].kind === 'bot_handoff' && this.row.entries[0].botHandoff !== undefined) {
+        BotHandoffRow({
+          store: this.store,
+          hostId: this.hostId,
+          entry: this.row.entries[0].botHandoff,
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+          onOpenBot: (hId: string, bId: string): void => this.onOpenBot(hId, bId),
+        });
+      } else if (this.row.entries[0].kind === 'bot_change' && this.row.entries[0].botChange !== undefined) {
+        BotChangeCard({
+          store: this.store,
+          fullSessionId: this.sessionId,
+          hostId: this.hostId,
+          entry: this.row.entries[0].botChange,
+          online: this.online,
+          palette: this.palette,
+          lang: this.strings.language,
+          isDark: this.isDark,
+        });
       } else if (this.row.entries[0].kind === 'subagent') {
         Row({ space: 6 }) {
           KettuIcon({ icon: 'bot', iconSize: 17, tint: this.palette.ink2 });

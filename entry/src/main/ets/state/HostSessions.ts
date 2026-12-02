@@ -57,7 +57,10 @@ export class HostSessions {
       this.updates.delete(id);
       this.updates.set(id, update);
       if (this.frame === undefined) this.frame = setTimeout((): void => this.flush(), 16);
-    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined || update.artifactsChanged || update.publishedMarks !== undefined) {
+    } else if (update.ack !== undefined || update.error !== undefined || update.sessions !== undefined ||
+      update.botSessions !== undefined || update.artifactsChanged || update.publishedMarks !== undefined ||
+      update.botChanged !== undefined || update.botRemovedId !== undefined || update.botRequest !== undefined ||
+      update.botChannels !== undefined) {
       this.flush();
       this.publish(update);
     }

@@ -1,6 +1,7 @@
 // Core domain models mirroring Kettu for iOS (Hosts, Sessions, Threads, Approvals, Questions, Diffs, Usage, Bots).
 
 import type { HostSignal } from '../protocol/HostLink';
+import type { BotChangeEntry, BotDispatchEntry, BotHandoffEntry, BotSessionRef } from './BotModels';
 
 export type HostConnectionKind = 'direct' | 'relay' | 'offline';
 export type HostPlatform = 'darwin' | 'linux' | 'win32';
@@ -37,6 +38,8 @@ export interface DiffStat {
   files: number;
 }
 
+export type SessionOrigin = 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work' | 'unknown';
+
 export interface SessionSummary {
   id: string;
   hostId: string;
@@ -61,6 +64,9 @@ export interface SessionSummary {
   startedAt?: number;
   unread: boolean;
   pinned?: boolean;
+  origin?: SessionOrigin;
+  bot?: BotSessionRef;
+  archivedAt?: number;
 }
 
 export type DiffLineKind = 'context' | 'add' | 'remove' | 'hunk';
@@ -155,7 +161,7 @@ export interface ToolStep {
 }
 
 export type ThreadEntryKind = 'user' | 'assistant' | 'thought' | 'tool' | 'permission' | 'question' | 'plan' |
-  'notice' | 'compaction' | 'turn_end' | 'subagent' | 'memory' | 'unsupported';
+  'notice' | 'compaction' | 'turn_end' | 'subagent' | 'memory' | 'bot_dispatch' | 'bot_handoff' | 'bot_change' | 'unsupported';
 
 export interface PlanStep {
   title: string;
@@ -193,6 +199,9 @@ export interface ThreadEntry {
   question?: AgentQuestion;
   planSteps?: PlanStep[];
   planApproved?: boolean;
+  botDispatch?: BotDispatchEntry;
+  botHandoff?: BotHandoffEntry;
+  botChange?: BotChangeEntry;
 }
 
 export interface QueuedMessage {

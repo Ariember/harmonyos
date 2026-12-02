@@ -31,6 +31,8 @@ export struct SessionDetailPage {
   @Prop palette: ThemePalette;
   @Prop strings: KettuStrings;
   @Prop showBackButton: boolean = true;
+  @Prop hideHeader: boolean = false;
+  @Prop hideComposer: boolean = false;
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
   @State followReplies: boolean = true;
@@ -50,6 +52,15 @@ export struct SessionDetailPage {
   private contentHeight: number = 0;
   onBack: () => void = () => {};
   onOpenUsage: (hostId: string) => void = () => {};
+  onOpenSession: (fullSessionId: string) => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
+
+  private resolvedHostId(): string {
+    const summaryHost = this.store.activeSummary?.hostId;
+    if (summaryHost !== undefined && summaryHost.length > 0) return summaryHost;
+    const slash = this.sessionId.indexOf('/');
+    return slash > 0 ? this.sessionId.substring(0, slash) : '';
+  }
 
   aboutToAppear(): void {
     this.resetScroll();
@@ -250,16 +261,18 @@ export struct SessionDetailPage {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
-        SessionHeader({
-          session: this.store.activeSummary, host: this.store.activeHost, palette: this.palette, strings: this.strings,
-          textSizeIndex: this.store.textSizeIndex, showBack: this.showBackButton,
-          canStop: this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission',
-          failed: this.store.activeThread.status === 'failed',
-          onBack: (): void => this.onBack(),
-          onRetry: (): void => { void this.store.retrySession(this.sessionId); },
-          onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
-          onRetryTurn: (): void => { void this.store.sessionAction(this.sessionId, 'retry'); },
-        });
+        if (!this.hideHeader) {
+          SessionHeader({
+            session: this.store.activeSummary, host: this.store.activeHost, palette: this.palette, strings: this.strings,
+            textSizeIndex: this.store.textSizeIndex, showBack: this.showBackButton,
+            canStop: this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission',
+            failed: this.store.activeThread.status === 'failed',
+            onBack: (): void => this.onBack(),
+            onRetry: (): void => { void this.store.retrySession(this.sessionId); },
+            onStop: (): void => { void this.store.sessionAction(this.sessionId, 'cancel'); },
+            onRetryTurn: (): void => { void this.store.sessionAction(this.sessionId, 'retry'); },
+          });
+        }
         PlanStrip({
           steps: this.store.activeThread.plan ?? [], palette: this.palette, textSizeIndex: this.store.textSizeIndex,
           running: this.store.activeThread.status === 'running' || this.store.activeThread.status === 'awaiting_permission',
@@ -295,15 +308,21 @@ export struct SessionDetailPage {
                   });
                 } else {
                   ThreadEntryView({
+                    store: this.store,
+                    sessionId: this.sessionId,
+                    hostId: this.resolvedHostId(),
                     row, palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
                     anchorId: `transcript:${encodeURIComponent(this.sessionId)}:${encodeURIComponent(row.id)}`,
                     searchTarget: this.searchRowId === row.id,
                     online: this.store.readySession === this.sessionId &&
                       this.store.activeHost?.connection !== 'offline',
+                    isDark: this.isDark,
                     onResolvePermission: (requestId: string, optionId: string, note?: string): Promise<void> =>
                       this.store.resolvePermission(this.sessionId, requestId, optionId, note),
                     onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
                       this.store.submitQuestion(this.sessionId, requestId, answers),
+                    onOpenSession: (fullSessionId: string): void => this.onOpenSession(fullSessionId),
+                    onOpenBot: (hostId: string, botId: string): void => this.onOpenBot(hostId, botId),
                   });
                 }
               }, (row: ConversationRow): string => `${row.id}:${row.revision}`);
@@ -351,7 +370,7 @@ export struct SessionDetailPage {
             .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
-        if (this.store.activeSummary !== undefined) {
+        if (!this.hideComposer && this.store.activeSummary !== undefined) {
           ComposerBar({
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,

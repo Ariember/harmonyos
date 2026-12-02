@@ -3,12 +3,13 @@
 // so the floating dock can fold away while reading and come back at the top.
 
 import { groupInboxSessions } from '@kettu/kit';
-import type { BotSummary, HostSummary, SessionSummary } from '@kettu/kit';
+import type { BotView, HostSummary, SessionSummary } from '@kettu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
 import type { KettuStrings } from '../theme/Strings';
 import { KettuType, scaledFont } from '../theme/Typography';
 import { AgentBubble } from '../components/AgentMark';
+import { BotCompactRow } from '../components/BotCompactRow';
 import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
 
@@ -42,20 +43,6 @@ export function formatRelativeClock(epochMs: number, strings: KettuStrings): str
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-function formatShortAgo(epochMs: number, strings: KettuStrings): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - epochMs) / 1000));
-  if (diffSec < 60) {
-    return strings.homeNow;
-  }
-  if (diffSec < 3600) {
-    return fmt(strings.homeMinutes, Math.floor(diffSec / 60));
-  }
-  if (diffSec < 86400) {
-    return fmt(strings.homeHoursAgo, Math.floor(diffSec / 3600));
-  }
-  return fmt(strings.homeDays, Math.floor(diffSec / 86400));
-}
-
 export function greetingForNow(strings: KettuStrings): string {
   const hour = new Date().getHours();
   if (hour >= 5 && hour <= 11) {
@@ -81,6 +68,7 @@ export struct HomeSessionsTab {
   onSelectSession: (sessionId: string) => void = () => {};
   onAddComputer: () => void = () => {};
   onOpenBots: () => void = () => {};
+  onOpenBot: (hostId: string, botId: string) => void = () => {};
   // delta > 0 scrolls toward later rows; atTop is true once the list is back at its start.
   onDockScroll: (delta: number, atTop: boolean) => void = () => {};
   private scroller: ListScroller = new ListScroller();
@@ -90,9 +78,9 @@ export struct HomeSessionsTab {
     return id === null ? undefined : this.store.hosts.find((h: HostSummary) => h.id === id);
   }
 
-  private visibleBots(): BotSummary[] {
-    const host = this.filteredHost();
-    return host === undefined ? this.store.bots : this.store.bots.filter((b: BotSummary) => b.hostName === host.name);
+  private visibleBots(): BotView[] {
+    const selectedId = this.store.selectedHostId;
+    return selectedId === null ? this.store.bots : this.store.bots.filter((b: BotView) => b.hostId === selectedId);
   }
 
   private statusLine(): string {
@@ -143,9 +131,30 @@ export struct HomeSessionsTab {
 
       if (this.visibleBots().length > 0) {
         ListItemGroup({ header: this.SectionHeader(this.strings.tabBots, this.visibleBots().length, 'bots') }) {
-          ListItem() {
-            this.BotsCard();
-          }
+          ForEach(this.visibleBots().slice(0, 3), (bot: BotView, idx: number) => {
+            ListItem() {
+              Column() {
+                BotCompactRow({
+                  store: this.store,
+                  bot,
+                  showFolderIcon: false,
+                  showEditActions: false,
+                  palette: this.palette,
+                  strings: this.strings,
+                  isDark: this.isDark,
+                  onOpen: () => {
+                    this.onOpenBot(bot.hostId, bot.id);
+                  },
+                });
+                if (idx < Math.min(3, this.visibleBots().length) - 1) {
+                  Divider()
+                    .color(this.palette.lineSubtle)
+                    .strokeWidth(0.5)
+                    .margin({ left: 76, right: 20 });
+                }
+              }
+            }
+          }, (bot: BotView) => `${bot.hostId}/${bot.id}:${bot.updatedAt}:${bot.status}:${bot.paused}:${bot.needsYouCount}:${bot.activeCount}`);
         }
       }
 
@@ -286,91 +295,6 @@ export struct HomeSessionsTab {
       });
     });
     return items;
-  }
-
-  @Builder
-  private BotsCard() {
-    Column() {
-      ForEach(this.visibleBots().slice(0, 3), (bot: BotSummary, idx: number) => {
-        if (idx > 0) {
-          Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 70 });
-        }
-        this.BotRow(bot);
-      }, (bot: BotSummary) => bot.id);
-    }
-    .margin({ left: 12, right: 12, bottom: 10 })
-    .borderRadius(18)
-    .backgroundColor(this.palette.card)
-    .border({ width: 0.5, color: this.palette.line })
-    .shadow({ radius: 6, color: this.isDark ? '#33000000' : '#0D000000', offsetY: 1 });
-  }
-
-  @Builder
-  private BotRow(bot: BotSummary) {
-    Row({ space: 12 }) {
-      Stack({ alignContent: Alignment.BottomEnd }) {
-        if (bot.avatar === 'fox') {
-          Image($r('app.media.onboarding_fox'))
-            .width(44)
-            .height(44)
-            .borderRadius(12)
-            .objectFit(ImageFit.Cover)
-            .backgroundColor(this.palette.attTint);
-        } else {
-          Text(bot.name.substring(0, 1))
-            .width(44)
-            .height(44)
-            .borderRadius(12)
-            .textAlign(TextAlign.Center)
-            .fontSize(19)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.palette.ink)
-            .backgroundColor(this.palette.subtle);
-        }
-        if (bot.status !== 'idle') {
-          Column()
-            .width(11)
-            .height(11)
-            .borderRadius(11 / 2)
-            .backgroundColor(bot.status === 'needs_you' ? this.palette.attDot : this.palette.online)
-            .border({ width: 2, color: this.palette.card })
-            .offset({ x: 2, y: 2 });
-        }
-      }
-
-      Column({ space: 3 }) {
-        Row({ space: 6 }) {
-          Text(bot.name)
-            .fontSize(scaledFont(16, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1);
-          Text(formatShortAgo(bot.updatedAt, this.strings))
-            .fontSize(scaledFont(12, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3);
-        }
-        .width('100%');
-        Text(bot.role)
-          .fontSize(scaledFont(KettuType.facts.size + 0.5, this.store.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(`${bot.hostName} · ${bot.channels.join(' · ')}`)
-          .fontSize(scaledFont(12, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start);
-    }
-    .width('100%')
-    .padding({ left: 14, right: 14, top: 11, bottom: 11 })
-    .onClick(() => {
-      this.onOpenBots();
-    });
   }
 
   private groupItems(kind: string): SessionSummary[] {
