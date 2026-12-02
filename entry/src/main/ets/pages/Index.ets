@@ -30,7 +30,9 @@ import {
 } from '@kit.UIDesignKit';
 import { GLASS_MATERIAL } from '../components/PageTitleBar';
 import { KettuIcon } from '../components/KettuIcon';
+import { AppLockOverlay } from '../components/AppLockOverlay';
 import { LaunchSplash } from '../components/LaunchSplash';
+import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { ArtifactsTabView } from './ArtifactsTabView';
 import { BotChatPage } from './BotChatPage';
 import { BotsTabView } from './BotsTabView';
@@ -82,6 +84,7 @@ struct Index {
   @StorageLink(HOST_FOREGROUND_KEY) @Watch('syncHostForeground') hostForeground: boolean = true;
   @StorageLink(HOST_NETWORK_KEY) @Watch('syncHostNetwork') hostNetwork: string = '';
   @StorageLink(PENDING_PAIRING_LINK_KEY) @Watch('consumePairingLink') pendingPairingLink: string = '';
+  @StorageLink(SECURITY_LOCK_STATE_KEY) @Watch('onSecurityChange') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State @Watch('syncStatusBar') store: AppStore = new AppStore();
   // Animated launch splash covering the live app beneath until it flies out.
   @State splashActive: boolean = true;
@@ -146,6 +149,9 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.security.locked) {
+      return false;
+    }
     if (this.store.pairing.active) {
       this.store.closePairingSheet();
       return true;
@@ -300,7 +306,16 @@ struct Index {
     this.store.accountChanged();
   }
 
+  onSecurityChange(): void {
+    if (!this.security.locked) {
+      this.consumePairingLink();
+    }
+  }
+
   consumePairingLink(): void {
+    if (this.security.locked) {
+      return;
+    }
     if (this.pendingPairingLink.length > 0) {
       const link = this.pendingPairingLink;
       this.pendingPairingLink = '';
@@ -608,6 +623,18 @@ struct Index {
         this.viewportWidth = newArea.width;
       }
     });
+
+      if (this.security.locked) {
+        AppLockOverlay({
+          palette: this.palette(),
+          isDark: this.isDark(),
+          strings: this.strings(),
+          textSizeIndex: this.store.textSizeIndex,
+          topInset: this.topInset,
+          bottomInset: this.bottomInset,
+          canAutoPrompt: !this.splashActive && this.hostForeground,
+        });
+      }
 
       if (this.splashActive) {
         LaunchSplash({

@@ -325,6 +325,54 @@ export interface KettuStrings {
   nsGreetLate: string;
   nsHiKettu: string;
   nsFrom: string;
+
+  // Security & Biometric Lock (HarmonyOS @kit.UserAuthenticationKit + Window privacy mode)
+  secAppLockTitle: string;
+  secAppLockSubFace: string;
+  secAppLockSubFingerprint: string;
+  secAppLockSubBiometric: string;
+  secAppLockSubPin: string;
+  secAppLockSubUnavailable: string;
+  secNoAuthBanner: string;
+  secAutoLockHeader: string;
+  secAutoLockImmediate: string;
+  secAutoLock1Min: string;
+  secAutoLock5Min: string;
+  secAutoLock15Min: string;
+  secAutoLockFooter: string;
+  secMethodsHeader: string;
+  secMethodFace: string;
+  secMethodFingerprint: string;
+  secMethodBiometric: string;
+  secMethodPin: string;
+  secStatusAvailable: string;
+  secStatusNotEnrolled: string;
+  secStatusUnsupported: string;
+  secAllowPinTitle: string;
+  secAllowPinSub: string;
+  secLockNow: string;
+  secPrivacyHeader: string;
+  secHideRecentsTitle: string;
+  secHideRecentsSub: string;
+  secLocalOnlyFooter: string;
+  secPromptEnable: string;
+  secPromptDisable: string;
+  secPromptUnlock: string;
+  secLockedTitle: string;
+  secLockedSubFace: string;
+  secLockedSubFingerprint: string;
+  secLockedSubBiometric: string;
+  secLockedSubPin: string;
+  secUnlockButton: string;
+  secVerifying: string;
+  secErrFailed: string;
+  secErrTimeout: string;
+  secErrLockedOut: string;
+  secErrNotEnrolled: string;
+  secErrUnsupported: string;
+  secErrBusy: string;
+  secErrPinExpired: string;
+  secErrGeneric: string;
 }
 
 const EN_STRINGS: KettuStrings = {
@@ -631,6 +679,53 @@ const EN_STRINGS: KettuStrings = {
   nsGreetLate: 'Up late',
   nsHiKettu: 'Hi, I’m Kettu',
   nsFrom: 'From {agent}',
+
+  secAppLockTitle: 'App Lock',
+  secAppLockSubFace: 'Unlock with Face Recognition',
+  secAppLockSubFingerprint: 'Unlock with Fingerprint',
+  secAppLockSubBiometric: 'Unlock with Face or Fingerprint',
+  secAppLockSubPin: 'Unlock with device lock screen passcode',
+  secAppLockSubUnavailable: 'Set up biometrics or a lock screen passcode in System Settings first',
+  secNoAuthBanner: 'No Face Recognition, Fingerprint, or lock screen passcode is set up on this device. Enroll one in HarmonyOS Settings > Biometrics & password to enable App Lock.',
+  secAutoLockHeader: 'Auto-lock',
+  secAutoLockImmediate: 'Immediately',
+  secAutoLock1Min: 'After 1 minute',
+  secAutoLock5Min: 'After 5 minutes',
+  secAutoLock15Min: 'After 15 minutes',
+  secAutoLockFooter: 'Require verification when returning to Kettu after leaving the app for this long.',
+  secMethodsHeader: 'System authentication',
+  secMethodFace: 'Face Recognition',
+  secMethodFingerprint: 'Fingerprint',
+  secMethodBiometric: 'Biometrics',
+  secMethodPin: 'Device passcode',
+  secStatusAvailable: 'Available',
+  secStatusNotEnrolled: 'Not set up',
+  secStatusUnsupported: 'Not supported',
+  secAllowPinTitle: 'Allow device passcode',
+  secAllowPinSub: 'Fall back to the system lock screen passcode when biometrics are unavailable.',
+  secLockNow: 'Lock Kettu now',
+  secPrivacyHeader: 'Privacy',
+  secHideRecentsTitle: 'Hide content in app switcher',
+  secHideRecentsSub: 'Uses HarmonyOS privacy window mode to mask multitasking previews and block screenshots.',
+  secLocalOnlyFooter: 'Verification runs locally through HarmonyOS User Authentication Kit. Kettu never accesses or uploads your biometric data.',
+  secPromptEnable: 'Verify to enable App Lock',
+  secPromptDisable: 'Verify to turn off App Lock',
+  secPromptUnlock: 'Unlock Kettu',
+  secLockedTitle: 'Kettu is locked',
+  secLockedSubFace: 'Verify with Face Recognition to continue.',
+  secLockedSubFingerprint: 'Verify with Fingerprint to continue.',
+  secLockedSubBiometric: 'Verify with biometrics or device passcode to continue.',
+  secLockedSubPin: 'Verify with your device passcode to continue.',
+  secUnlockButton: 'Unlock',
+  secVerifying: 'Verifying…',
+  secErrFailed: 'Verification failed. Try again.',
+  secErrTimeout: 'Verification timed out. Try again.',
+  secErrLockedOut: 'Too many failed attempts. Wait a moment or use your device passcode.',
+  secErrNotEnrolled: 'No biometric credential or lock screen passcode is set up on this device.',
+  secErrUnsupported: 'This device does not support the requested authentication method.',
+  secErrBusy: 'System authentication is busy. Try again in a moment.',
+  secErrPinExpired: 'Your device lock screen passcode has expired. Update it in System Settings.',
+  secErrGeneric: 'Verification could not be completed. Try again.',
 };
 
 const ZH_STRINGS: KettuStrings = {
@@ -937,6 +1032,53 @@ const ZH_STRINGS: KettuStrings = {
   nsGreetLate: '夜深了',
   nsHiKettu: '你好，我是 Kettu',
   nsFrom: '来自 {agent}',
+
+  secAppLockTitle: '应用锁',
+  secAppLockSubFace: '使用人脸识别解锁 Kettu',
+  secAppLockSubFingerprint: '使用指纹解锁 Kettu',
+  secAppLockSubBiometric: '使用人脸或指纹解锁 Kettu',
+  secAppLockSubPin: '使用设备锁屏密码解锁 Kettu',
+  secAppLockSubUnavailable: '请先在系统设置中录入生物特征或设置锁屏密码',
+  secNoAuthBanner: '当前设备尚未录入人脸、指纹或锁屏密码。请前往鸿蒙「设置 > 生物识别和密码」完成设置后再开启应用锁。',
+  secAutoLockHeader: '自动锁定',
+  secAutoLockImmediate: '立即',
+  secAutoLock1Min: '1 分钟后',
+  secAutoLock5Min: '5 分钟后',
+  secAutoLock15Min: '15 分钟后',
+  secAutoLockFooter: '离开 Kettu 达到设定时间后，再次返回需要验证身份。',
+  secMethodsHeader: '系统验证方式',
+  secMethodFace: '人脸识别',
+  secMethodFingerprint: '指纹识别',
+  secMethodBiometric: '生物识别',
+  secMethodPin: '锁屏密码',
+  secStatusAvailable: '可用',
+  secStatusNotEnrolled: '未设置',
+  secStatusUnsupported: '不支持',
+  secAllowPinTitle: '允许使用锁屏密码',
+  secAllowPinSub: '生物识别不可用时，允许在系统验证窗中改用设备锁屏密码解锁。',
+  secLockNow: '立即锁定 Kettu',
+  secPrivacyHeader: '隐私保护',
+  secHideRecentsTitle: '在任务切换器中隐藏内容',
+  secHideRecentsSub: '开启鸿蒙系统隐私窗口，在多任务视图中遮盖界面并防止截屏与录屏。',
+  secLocalOnlyFooter: '身份验证由鸿蒙系统 User Authentication Kit 在本地完成，Kettu 不会读取或上传你的生物特征数据。',
+  secPromptEnable: '验证身份以开启应用锁',
+  secPromptDisable: '验证身份以关闭应用锁',
+  secPromptUnlock: '解锁 Kettu',
+  secLockedTitle: 'Kettu 已锁定',
+  secLockedSubFace: '请使用人脸识别验证身份以继续。',
+  secLockedSubFingerprint: '请使用指纹验证身份以继续。',
+  secLockedSubBiometric: '请使用生物识别或锁屏密码验证身份以继续。',
+  secLockedSubPin: '请使用设备锁屏密码验证身份以继续。',
+  secUnlockButton: '解锁',
+  secVerifying: '正在验证…',
+  secErrFailed: '验证未通过，请重试。',
+  secErrTimeout: '验证超时，请重试。',
+  secErrLockedOut: '尝试次数过多，请稍后再试或使用锁屏密码。',
+  secErrNotEnrolled: '此设备尚未录入生物特征或设置锁屏密码。',
+  secErrUnsupported: '当前设备不支持所选的系统验证方式。',
+  secErrBusy: '系统验证服务繁忙，请稍后再试。',
+  secErrPinExpired: '设备锁屏密码已过期，请前往系统设置更新。',
+  secErrGeneric: '无法完成身份验证，请重试。',
 };
 
 export function stringsFor(lang: AppLanguage): KettuStrings {

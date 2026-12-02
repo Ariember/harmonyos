@@ -12,6 +12,7 @@ import { accountSession, initializeAccount, refreshAccount } from '../state/Acco
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { initializeDrafts } from '../state/DraftStore';
 import { initializeAppearancePrefs } from '../state/AppearancePrefs';
+import { securityLock } from '../state/SecurityLockStore';
 import { relayRegions } from '../state/RelayRegionStore';
 import { setSystemFontScale } from '../theme/Typography';
 
@@ -33,6 +34,7 @@ export default class EntryAbility extends UIAbility {
     initializeDeviceCache(this.context.cacheDir);
     initializeDrafts(this.context);
     initializeAppearancePrefs(this.context);
+    securityLock.initialize(this.context);
     initializeAccount(this.context.filesDir);
     relayRegions.initialize(this.context.filesDir, this.context);
     this.observeNetwork();
@@ -59,12 +61,14 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     this.syncNetwork();
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, true);
+    securityLock.onForeground();
     void refreshAccount();
     relayRegions.setForeground(true);
   }
 
   onBackground(): void {
     AppStorage.setOrCreate<boolean>(HOST_FOREGROUND_KEY, false);
+    securityLock.onBackground();
     relayRegions.setForeground(false);
   }
 
@@ -114,6 +118,7 @@ export default class EntryAbility extends UIAbility {
     // Edge-to-edge like Kettu for Android: pages pad themselves with the system bar insets.
     windowStage.getMainWindow().then((win: window.Window) => {
       AppStorage.setOrCreate<window.Window>(MAIN_WINDOW_KEY, win);
+      securityLock.attachWindow(win);
       void win.setWindowLayoutFullScreen(true).catch(() => {});
       this.syncInsets(win);
       win.on('avoidAreaChange', () => {
