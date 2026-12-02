@@ -220,6 +220,7 @@ export struct GlobalSearchPage {
   private settings(): Setting[] {
     const items: Setting[] = [
       { page: 'appearance', title: this.strings.settingsAppearance }, { page: 'language', title: this.word('语言', 'Language') },
+      { page: 'security', title: this.strings.youSecurity },
       { page: 'connection', title: this.word('连接', 'Connection') }, { page: 'storage', title: this.word('存储', 'Storage') },
       { page: 'help', title: this.strings.helpTitle }, { page: 'about', title: this.strings.aboutTitle }
     ];

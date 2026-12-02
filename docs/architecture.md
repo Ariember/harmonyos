@@ -56,7 +56,7 @@ Kettu for HarmonyOS mirrors the layered architecture and design grammar of [Kett
   - Account devices after sign-in: the account's computers (`GET /api/v1/me/clients` merged with relay `/v1/hosts` rows) appear on the Computers page and in onboarding with one-tap quick-connect through the official relay — discovery pairing with the shared 6-digit code, device-level keypair in the Asset Store, then saved as a paired host
   - `RelayRegionStore` mirrors iOS RelayRegionService: verified signed region list cached with ETag, two-ping round-trip measurement on a foreground cadence, drain handling, `relay.prefer` sent on connect and on every state change, and ranked endpoints feeding `HostConnection` dials. For pinned regions, both the speed test and relay dial verify the leaf SPKI over the bound TLS socket before sending application data.
   - *Connection* settings screen ported from the iOS ConnectionView: official-relay toggle, selectable relay nodes with live speed testing (automatic or manual choice), per-computer reachability (LAN / relay region / connecting / offline), and the what-the-relay-sees privacy pair
-  - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection, About & Support) with Appearance (color mode, text size), Language, About and Help (iOS HelpView: documentation, what's new, report and GitHub star rows) sub pages
+  - *You* settings screen ported from `YouScreen` (sign-in prompt, GitHub star card, Computers, This device, Connection, About & Support) with Appearance (color mode, text size), Language, Security & Biometric Lock (`@kit.UserAuthenticationKit` face/fingerprint/device-PIN verification, auto-lock timeouts, full-screen `AppLockOverlay`, and `window.setWindowPrivacyMode` multitasking privacy protection), About and Help (iOS HelpView: documentation, what's new, report and GitHub star rows) sub pages
 
 ## Session Ownership
 
@@ -84,7 +84,7 @@ Attachment upload, artifact-file and link-icon disk caches remain follow-up work
 - **Routines** schedule editor & run history
 - Huawei **Push Kit** end-to-end encrypted notifications with lock-screen quick approvals
 - **FormExtensionAbility** home screen widgets (Waiting Requests & Plan Limits)
-- **ShareExtensionAbility** share-to-session target & biometric app lock (`@kit.UserAuthenticationKit`)
+- **ShareExtensionAbility** share-to-session target
 
 ## Liquid glass material
 

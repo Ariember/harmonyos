@@ -14,7 +14,9 @@ import { AccountViewState, initialAccountState } from '@kettu/kit';
 import { artifactCacheRoot, deviceCache, folderSize, linkIconCacheRoot, removeFolder } from '../state/DeviceCacheStore';
 import { formatBytes } from '../state/DeviceCache';
 import { relayRegions, RELAY_REGION_STATE_KEY, RelayRegionSnapshot, emptyRelaySnapshot } from '../state/RelayRegionStore';
+import { SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot, emptySecuritySnapshot } from '../state/SecurityLockStore';
 import { ConnectionSettings } from './ConnectionSettings';
+import { SecuritySettings } from './SecuritySettings';
 import { SYSTEM_FONT_SCALE_KEY } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
 import { PageTitleBar } from '../components/PageTitleBar';
@@ -25,7 +27,7 @@ import { KettuButton } from '../components/KettuControls';
 import { KettuIcon } from '../components/KettuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 
-export type YouSubPage = 'none' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection';
+export type YouSubPage = 'none' | 'appearance' | 'language' | 'about' | 'storage' | 'help' | 'connection' | 'security';
 
 const KETTU_GITHUB_URL: string = 'https://github.com/KettuAI/Kettu';
 const KETTU_GITHUB_ISSUES_URL: string = 'https://github.com/KettuAI/Kettu/issues';
@@ -68,6 +70,7 @@ export struct SettingsPage {
   @StorageLink(ACCOUNT_STATE_KEY) account: AccountViewState = initialAccountState();
   @StorageLink(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
   @StorageLink(RELAY_REGION_STATE_KEY) relaySnapshot: RelayRegionSnapshot = emptyRelaySnapshot();
+  @StorageLink(SECURITY_LOCK_STATE_KEY) security: SecurityLockSnapshot = emptySecuritySnapshot();
   @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop isDark: boolean = false;
@@ -120,6 +123,9 @@ export struct SettingsPage {
     }
     if (this.subPage === 'connection') {
       return this.strings.youConnection;
+    }
+    if (this.subPage === 'security') {
+      return this.strings.youSecurity;
     }
     return this.strings.youTitle;
   }
@@ -268,6 +274,8 @@ export struct SettingsPage {
                 this.StorageContent();
               } else if (this.subPage === 'help') {
                 this.HelpContent();
+              } else if (this.subPage === 'security') {
+                this.SecurityContent();
               } else {
                 this.YouContent();
               }
@@ -445,9 +453,15 @@ export struct SettingsPage {
       this.subPage = 'language';
     });
     this.RowDivider();
-    this.ItemRow('lock', this.strings.youSecurity, this.strings.youOff, () => {
-      this.comingSoon();
-    });
+    if (this.security.enabled) {
+      this.ItemRow('lock', this.strings.youSecurity, this.strings.youOn, () => {
+        this.subPage = 'security';
+      });
+    } else {
+      this.ItemRow('lock', this.strings.youSecurity, this.strings.youOff, () => {
+        this.subPage = 'security';
+      });
+    }
     this.RowDivider();
     this.ItemRow('database', this.strings.youStorage, formatBytes(this.storageTotal()), () => {
       this.measureStorage();
@@ -656,6 +670,15 @@ export struct SettingsPage {
   @Builder
   private ConnectionContent() {
     ConnectionSettings({
+      store: this.store,
+      palette: this.palette,
+      strings: this.strings,
+    });
+  }
+
+  @Builder
+  private SecurityContent() {
+    SecuritySettings({
       store: this.store,
       palette: this.palette,
       strings: this.strings,
