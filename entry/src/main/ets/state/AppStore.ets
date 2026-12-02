@@ -1340,7 +1340,7 @@ export class AppStore {
     if (this.flushing.has(id) || this.activeSessionId !== id || !this.isLive(id) || !this.foreground) return;
     this.flushing.add(id);
     try {
-      while (this.activeSessionId === id && this.foreground && this.isLive(id)) {
+      while (this.activeSessionId === id && this.foreground && this.isLive(id) && this.canSend(id)) {
         const first = this.loadDraft(id).held[0];
         if (first === undefined) break;
         const target = this.target(id);
@@ -1470,8 +1470,8 @@ export class AppStore {
   canSend(id: string): boolean {
     const session = this.findSession(id);
     if (session === undefined) return false;
-    const status = this.getThread(id).status;
-    if (status === 'starting' || status === 'auth_required') return false;
+    const thread = this.getThread(id);
+    if (thread.heldOutside || thread.status === 'starting' || thread.status === 'auth_required') return false;
     const signal = this.signal(this.hosts.find((host: HostSummary): boolean => host.id === session.hostId));
     return this.isLive(id) || signal === 'reconnecting' || signal === 'connecting';
   }
@@ -1669,7 +1669,9 @@ export class AppStore {
     const thread = update.thread;
     if (thread) {
       const id = hostId + '/' + thread.sessionId;
+      const resumeHeld = id === this.activeSessionId && this.activeDraft.held.length > 0 && !this.canSend(id);
       this.installThread(id, thread);
+      if (resumeHeld && this.canSend(id)) this.scheduleHeld(id);
       this.saveThreadToCache(hostId, thread.sessionId);
     }
     if (update.removedSessionId && this.activeSessionId === hostId + '/' + update.removedSessionId) {

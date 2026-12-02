@@ -318,6 +318,7 @@ export interface SessionThread {
   queuedMessages: QueuedMessage[];
   suggestion?: string;
   status?: SessionStatus;
+  heldOutside?: boolean;
   startedAt?: number;
   tokensUsed?: number;
   contextPercent?: number;

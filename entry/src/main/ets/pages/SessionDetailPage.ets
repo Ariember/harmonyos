@@ -370,7 +370,23 @@ export struct SessionDetailPage {
             .fontColor(this.palette.danger).fontSize(scaledFont(13, this.store.textSizeIndex))
             .padding({ left: 16, right: 16, top: 6, bottom: 2 }).width('100%');
         }
-        if (!this.hideComposer && this.store.activeSummary !== undefined) {
+        if (this.store.activeSummary && this.store.activeThread.status === 'auth_required') {
+          Column({ space: 8 }) {
+            Text(sessionStrings(this.strings.language).signInTitle.replace('{agent}', this.store.activeSummary.agentName))
+              .fontSize(scaledFont(16, this.store.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            Text(sessionStrings(this.strings.language).signInHistory)
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+            Text(sessionStrings(this.strings.language).signInOnHost.replace('{host}', this.store.activeSummary.hostName)
+              .replace('{agent}', this.store.activeSummary.agentName))
+              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          }.width('100%').alignItems(HorizontalAlign.Start).padding(16).backgroundColor(this.palette.card);
+        } else if (this.store.activeSummary && this.store.activeHost?.signal === 'offline') {
+          Text(sessionStrings(this.strings.language).away.replace('{host}', this.store.activeSummary.hostName))
+            .width('100%').padding(16).fontColor(this.palette.ink3).fontSize(scaledFont(14, this.store.textSizeIndex));
+        } else if (this.store.activeThread.heldOutside) {
+          Text(sessionStrings(this.strings.language).terminalHeld)
+            .width('100%').padding(16).fontColor(this.palette.ink3).fontSize(scaledFont(14, this.store.textSizeIndex));
+        } else if (!this.hideComposer && this.store.activeSummary !== undefined) {
           ComposerBar({
             editor: this.editor,
             session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,

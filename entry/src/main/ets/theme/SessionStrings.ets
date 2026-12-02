@@ -9,6 +9,11 @@ interface SessionStrings {
   reconnecting: string;
   connecting: string;
   disconnected: string;
+  away: string;
+  terminalHeld: string;
+  signInTitle: string;
+  signInHistory: string;
+  signInOnHost: string;
   unreachable: string;
   restored: string;
   removed: string;
@@ -77,6 +82,11 @@ interface SessionStrings {
 }
 
 const EN: SessionStrings = {
+  away: '{host} is not connected. You can send messages again once it is back.',
+  terminalHeld: 'This session is open in a terminal. Exit it there with /exit, and its conversation shows up here.',
+  signInTitle: 'Sign in to {agent} to continue',
+  signInHistory: 'Your history stays here; the session picks up where it was.',
+  signInOnHost: 'Sign in on {host}: open Kettu there and go to Settings › Agents › {agent}.',
   swipeSuggestion: 'Swipe left to accept',
   reply: 'Reply…', queueDraft: 'Queue a message', whenConnected: 'Sends when reconnected',
   reconnecting: 'Reconnecting to', connecting: 'Connecting to', disconnected: 'is disconnected', unreachable: 'Can’t reach',
@@ -106,6 +116,11 @@ const EN: SessionStrings = {
 };
 
 const ZH: SessionStrings = {
+  away: '{host} 未连接。重新连接后即可发送消息。',
+  terminalHeld: '此会话已在终端中打开。在终端输入 /exit 退出后，即可在这里继续对话。',
+  signInTitle: '登录 {agent} 以继续',
+  signInHistory: '聊天记录会保留在这里，登录后可以继续会话。',
+  signInOnHost: '请在 {host} 上打开 Kettu，前往「设置 › 智能体 › {agent}」登录。',
   swipeSuggestion: '向左滑动采纳建议',
   reply: '回复…', queueDraft: '排队一条消息', whenConnected: '恢复连接后发送',
   reconnecting: '正在重连', connecting: '正在连接', disconnected: '未连接', unreachable: '无法连接',
