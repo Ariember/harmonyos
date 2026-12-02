@@ -57,8 +57,8 @@ function seedCreation(t, { condition = 'git', issue } = {}) {
   return f;
 }
 
-async function newSession(t, f) {
-  const root = await screen(t, 'Index', { store: f.store, overlayRoute: 'create' }, { shallow: true });
+async function newSession(t, f, { prompt = 'First prompt', width = 390 } = {}) {
+  const root = await screen(t, 'Index', { store: f.store, viewportWidth: width, overlayRoute: 'create' }, { shallow: true });
   const entry = root.nodes().find(node => node.type === 'NewSessionPage');
   assert.ok(entry, 'Index opens the creation page');
   const ui = await screen(t, 'NewSessionPage', entry.args[0]);
@@ -68,7 +68,7 @@ async function newSession(t, f) {
   const input = ui.nodes().find(node => node.type === 'TextArea');
   assert.ok(input, 'creation prompt');
   assert.equal(typeof input.attrs.onChange, 'function');
-  input.attrs.onChange('First prompt');
+  if (prompt) input.attrs.onChange(prompt);
   ui.refresh();
   return { ...f, root, ui };
 }
@@ -77,6 +77,106 @@ async function chooseWorktree(ui, base) {
   await click(ui, 'Local');
   await click(ui, 'New worktree');
   if (base) { await click(ui, 'Based on'); await click(ui, base); }
+}
+
+const pickUpTitle = 'Pick up where you left off';
+const pickUpRows = ['Session on H2', 'Session on H', 'Offline session'];
+
+// Feed host summaries through the same list response as a connected computer.
+async function pickUp(t, { gate, width } = {}) {
+  const f = seedCreation(t);
+  f.addHost('offline');
+  f.addHost('removed');
+  const row = (id, title, updatedAt, extra = {}) => rawSession({ id, title, updatedAt, origin: 'user', ...extra });
+  const excluded = [
+    row('archived', 'Archived session', 93, { archivedAt: 94 }),
+    row('child', 'Nested session', 92, { parentId: 'S' }),
+    ...['subagent', 'routine', 'task', 'bot_main', 'bot_work'].map(origin =>
+      row(origin, 'Origin ' + origin, 91, { origin })),
+  ];
+  const lists = new Map([
+    ['H', [...excluded, row('old', 'Older session', 1), row('S', pickUpRows[1], 20, { status: 'running' })]],
+    ['H2', [row('S', pickUpRows[0], 30, { status: 'awaiting_permission', permissionCount: 1 })]],
+    ['removed', [row('S', 'Former computer', 99)]],
+    ['offline', [row('cached', pickUpRows[2], 11, { status: 'failed' })]],
+  ]);
+  if (gate === 'no candidates') for (const id of lists.keys()) lists.set(id, excluded);
+  f.replies.set('sessions.list', (_request, host) => lists.get(host));
+  for (const client of f.clients.values()) await client.call(client.wire.listSessions());
+  // Both lists remain cached after disconnection. Only the second host revoked pairing.
+  f.store.hosts = f.store.hosts.map(host => ['offline', 'removed'].includes(host.id)
+    ? { ...host, connection: 'offline', signal: 'offline', connectionReason: host.id === 'removed' ? 'removed' : undefined }
+    : host);
+  for (const id of ['offline', 'removed']) f.store.clients.delete(id);
+  f.replies.set('sessions.open', (request, host) => ({
+    session: lists.get(host).find(s => s.id === request.params.sessionId), entries: [], seq: 0,
+  }));
+  if (gate === 'no agent') f.replies.set('agents.list', () => []);
+  if (gate === 'no online host') {
+    f.store.hosts = f.store.hosts.map(host => ({ ...host, connection: 'offline', signal: 'offline' }));
+  }
+  return newSession(t, f, { prompt: '', width });
+}
+
+test('E16 empty composer lists the three most recent eligible sessions across computers', async t => {
+  const { ui } = await pickUp(t);
+  visible(ui, pickUpTitle);
+  assert.deepEqual(ui.texts().filter(text => pickUpRows.includes(text)), pickUpRows);
+  for (const title of ['Former computer', 'Older session', 'Nested session', 'Archived session',
+    'Origin subagent', 'Origin routine', 'Origin task', 'Origin bot_main', 'Origin bot_work']) absent(ui, title);
+  for (const status of ['Waiting for your approval', 'Working', 'Stopped with an error']) visible(ui, status);
+});
+
+for (const gate of ['no candidates', 'no agent', 'no online host']) {
+  test(`E16 ${gate} hides the section and its session buttons`, async t => {
+    const { ui } = await pickUp(t, { gate });
+    absent(ui, pickUpTitle);
+    for (const title of pickUpRows) absent(ui, title);
+  });
+}
+
+for (const text of ['a message', ' ']) test(`E16 prompt ${JSON.stringify(text)} hides suggestions until cleared`, async t => {
+  const { ui } = await pickUp(t);
+  visible(ui, pickUpRows[0]);
+  const input = ui.nodes().find(node => node.type === 'TextArea');
+  input.attrs.onChange(text); ui.refresh();
+  absent(ui, pickUpTitle); absent(ui, pickUpRows[0]);
+  input.attrs.onChange(''); ui.refresh();
+  visible(ui, pickUpTitle); visible(ui, pickUpRows[0]);
+});
+
+test('E16 choosing a workflow replaces suggestions, switching back to chat restores them', async t => {
+  const { ui } = await pickUp(t);
+  await workflowMenu(ui); await click(ui, 'Review workflow');
+  visible(ui, 'Who does each step'); absent(ui, pickUpTitle); absent(ui, pickUpRows[0]);
+  await workflowMenu(ui); await click(ui, 'Chat');
+  visible(ui, pickUpTitle); visible(ui, pickUpRows[0]);
+});
+
+for (const width of [390, 1024]) for (const [host, title] of [['H', pickUpRows[1]], ['H2', pickUpRows[0]]]) {
+  test(`E16 width=${width} picks ${host}/S with the same raw ID on both computers`, async t => {
+    const { root, ui, store, rpc } = await pickUp(t, { width });
+    await click(ui, title); root.refresh();
+    assert.deepEqual(rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [[host, 'S']]);
+    assert.equal(rpc('sessions.create').length, 0);
+    // PickUpList calls open(ref). On iPad the selection changes beneath the still-present sheet.
+    if (width === 1024) {
+      assert.ok(root.nodes().some(node => node.type === 'NewSessionPage'), 'New session stays presented over the selected detail');
+      await click(ui, 'Back'); root.refresh();
+    }
+    const detail = root.nodes().find(node => node.type === 'SessionDetailPage');
+    assert.equal(detail?.args[0]?.sessionId, host + '/S', 'detail receives the selected composite ID');
+    assert.equal(store.activeSummary?.title, title);
+    if (width === 390) {
+      const page = await screen(t, 'SessionDetailPage', detail.args[0]);
+      await click(page, 'Back'); root.refresh();
+      const returned = root.nodes().find(node => node.type === 'NewSessionPage');
+      assert.ok(returned, 'Back from an existing session returns to New session');
+      const composer = await screen(t, 'NewSessionPage', returned.args[0]);
+      composer.instance.aboutToAppear(); await settle(); await settle(); composer.refresh();
+      visible(composer, pickUpTitle); visible(composer, title);
+    }
+  });
 }
 
 function inputValue(ui, value) {

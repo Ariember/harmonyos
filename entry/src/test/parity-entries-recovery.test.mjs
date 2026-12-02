@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { arkModule } from './parity/arkui.mjs';
+import { paint } from './parity/transcript-fixture.mjs';
 import { fixture, screen, visible, absent, click, change, settle, deferred,
   LiveSessions, openWire, response, event, patch, rawSession, human, agent } from './parity/entries-fixture.mjs';
 
@@ -43,20 +45,125 @@ test('R02 offline saved thread survives and online snapshot replaces it', async 
   visible(ui, 'Fresh reply'); absent(ui, 'Saved reply');
 });
 
-test('R03 two observers retain a subscription until the last observer leaves', async t => {
-  const f = fixture(t);
-  const first = await screen(t, 'Index', { store: f.store, overlayRoute: 'session', viewportWidth: 390 });
-  const second = await screen(t, 'Index', { store: f.store, overlayRoute: 'session', viewportWidth: 390 });
-  visible(first, 'Search repair'); visible(second, 'Search repair');
-  await click(first, 'Back'); second.refresh();
-  assert.equal(f.rpc('sessions.unwatch').length, 0, 'one remaining screen still owns its watch');
-  f.patch(1, [{ op: 'entry.add', entry: agent('live', 'Still observed') }]);
-  second.refresh(); visible(second, 'Still observed');
-  await click(second, 'Back');
-  assert.equal(f.rpc('sessions.unwatch').length, 1);
-  await f.store.openSession(f.id);
-  assert.equal(f.store.getThread(f.id).entries.at(-1).text, 'Still observed');
+async function observedSession(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1700000000000 });
+  const f = fixture(t, { session: { updatedAt: Date.now() }, entries: [agent('initial', 'Initial reply')] });
+  f.store.closeSession();
+  await settle();
+  f.calls.length = 0;
+  let watched = false;
+  const snapshot = { session: rawSession({ updatedAt: Date.now() }), entries: [agent('initial', 'Initial reply')], seq: 0 };
+  f.replies.set('sessions.watch', () => { watched = true; return null; });
+  f.replies.set('sessions.unwatch', () => { watched = false; return null; });
+  f.replies.set('sessions.open', () => structuredClone(snapshot));
+  f.replies.set('sessions.snapshot', () => structuredClone(snapshot));
+  return Object.assign(f, {
+    append(text) {
+      const entry = agent(`reply-${++snapshot.seq}`, text);
+      snapshot.entries.push(entry);
+      // A host sends patches only while this device owns a watch.
+      if (watched) f.patch(snapshot.seq, [{ op: 'entry.add', entry }]);
+    },
+    async open() {
+      // The app shell is initialized by fixture(); each list tap and detail
+      // appear/disappear still follows the production navigation callbacks.
+      const root = await screen(t, 'Index', { store: f.store, viewportWidth: 390 }, { shallow: true });
+      const home = root.nodes().find(node => node.type === 'HomeSessionsTab');
+      assert.ok(home, 'the session list is the navigation entry');
+      const list = paint(t, 'HomeSessionsTab', home.args[0]);
+      await list.click('Search repair');
+      list.unmount();
+      root.refresh();
+      const route = root.nodes().find(node => node.type === 'SessionDetailPage');
+      assert.ok(route, 'the list tap opens the production detail route');
+      assert.equal(route.args[0].sessionId, f.id);
+      const ui = paint(t, 'SessionDetailPage', route.args[0]);
+      await ui.settle();
+      visible(ui, 'Initial reply');
+      return Object.assign(ui, {
+        async close() {
+          await ui.click('Back');
+          ui.unmount();
+          root.refresh();
+          assert.equal(root.instance.overlayRoute, 'none');
+        },
+      });
+    },
+  });
+}
+
+test('R03 each observer enters and leaves its production lifecycle exactly once', async t => {
+  const prototype = arkModule('pages/SessionDetailPage.ets').SessionDetailPage.View.prototype;
+  const appear = t.mock.method(prototype, 'aboutToAppear');
+  const disappear = t.mock.method(prototype, 'aboutToDisappear');
+  const f = await observedSession(t);
+  const first = await f.open();
+  const second = await f.open();
+  assert.deepEqual(appear.mock.calls.map(call => call.this), [first.instance, second.instance]);
+  f.append('Both observers receive this');
+  await first.settle();
+  await second.settle();
+  visible(first, 'Both observers receive this');
+  visible(second, 'Both observers receive this');
+  assert.equal(appear.mock.callCount(), 2, 'a rerender must not register another observer');
+  await first.close();
+  assert.deepEqual(disappear.mock.calls.map(call => call.this), [first.instance]);
+  await second.close();
+  first.unmount();
+  second.unmount();
+  assert.deepEqual(disappear.mock.calls.map(call => call.this), [first.instance, second.instance]);
 });
+
+for (const firstClosed of [0, 1]) {
+  for (const result of ['watch ownership', 'remaining patch', 'last release', 'recent reopen', 'fresh reopen']) {
+    test(`R03 ${result} when observer ${firstClosed + 1} closes first`, async t => {
+      const f = await observedSession(t);
+      const observers = [await f.open(), await f.open()];
+      assert.notEqual(observers[0].instance, observers[1].instance);
+      assert.deepEqual(f.rpc('sessions.watch').map(call => [call.hostId, call.params]), [['H', { sessionId: 'S' }]]);
+      await observers[firstClosed].close();
+      const remaining = observers[1 - firstClosed];
+      if (result === 'watch ownership') {
+        assert.equal(f.rpc('sessions.unwatch').length, 0, 'one remaining screen still owns its watch');
+        assert.deepEqual(f.rpc('sessions.show').at(-1).params, { sessionIds: ['S'] });
+      } else if (result === 'remaining patch') {
+        f.append('Still observed');
+        await remaining.settle();
+        visible(remaining, 'Still observed');
+        assert.equal(remaining.texts().filter(text => text === 'Still observed').length, 1);
+      } else {
+        await remaining.close();
+        assert.deepEqual(f.rpc('sessions.show').at(-1).params, { sessionIds: [] });
+        if (result === 'last release') {
+          // iOS SessionScreens keeps an off-screen watch for 300 seconds.
+          assert.equal(f.rpc('sessions.unwatch').length, 0, 'the recently closed session remains watched');
+          t.mock.timers.tick(300000);
+          await settle();
+          assert.deepEqual(f.rpc('sessions.unwatch').map(call => [call.hostId, call.params]), [['H', { sessionId: 'S' }]]);
+        } else {
+          if (result === 'fresh reopen') {
+            t.mock.timers.tick(300000);
+            await settle();
+            assert.equal(f.rpc('sessions.unwatch').length, 1);
+          }
+          f.append('Written while no screen was open');
+          const opensBefore = f.rpc('sessions.open').length + f.rpc('sessions.snapshot').length;
+          const reopened = await f.open();
+          visible(reopened, 'Written while no screen was open');
+          assert.equal(f.rpc('sessions.open').length + f.rpc('sessions.snapshot').length,
+            opensBefore + (result === 'fresh reopen' ? 1 : 0),
+            result === 'fresh reopen' ? 'an expired watch reads the latest host snapshot' : 'a retained watch already has the latest patches');
+          f.append('Live after reopening');
+          await reopened.settle();
+          visible(reopened, 'Live after reopening');
+          assert.deepEqual(f.store.getThread(f.id).entries.map(entry => entry.text),
+            ['Initial reply', 'Written while no screen was open', 'Live after reopening']);
+          await reopened.close();
+        }
+      }
+    });
+  }
+}
 
 for (const late of ['open', 'page']) test(`R04 late ${late} for A never replaces B`, async t => {
   const f = fixture(t, { entries: [agent('a', 'A')], thread: { older: 10 } });

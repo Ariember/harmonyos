@@ -5,12 +5,24 @@ import { parseBotList } from '../main/ets/state/BotProtocol.ts';
 import { fixture, screen, visible, absent, click, change, settle, rawSession, response, human, kit } from './parity/entries-fixture.mjs';
 import { abilityFixture } from './parity/entries-ability.mjs';
 import { seedTask } from './parity/entries-records.mjs';
+import { widgetFixture, activityFixture, formRouterWant, registeredForm } from './parity/entries-platform.mjs';
+import { render } from './parity/arkui.mjs';
+import { usageLimitsCards } from '../main/ets/state/UsageLimitsModel.ts';
 
-for (const source of ['home', 'split', 'computer', 'overview']) for (const kind of ['session', 'task']) {
+// SessionListView.rows is session-only, including the split sidebar. HomeView
+// and Overview supply task rows (iOS a1961418, MainView.swift:417 and TaskRows.swift).
+for (const [source, kind] of [
+  ['home', 'session'], ['split', 'session'], ['computer', 'session'], ['overview', 'session'],
+  ['home', 'task'], ['overview', 'task'],
+]) {
   test(`E01 ${source} opens ${kind} on its source computer`, async t => {
     const f = fixture(t, { session: { updatedAt: Date.now() } });
     f.store.closeSession();
-    if (kind === 'task') seedTask(f, 'H');
+    f.addHost('H2');
+    const other = f.clients.get('H2').wire;
+    f.store.receiveUpdate('H2', response(other, other.listSessions(), [rawSession({ title: 'Other desktop session' })]));
+    f.store.selectedHostId = 'H';
+    seedTask(f, 'H');
     const root = await screen(t, 'Index', { store: f.store, viewportWidth: source === 'split' ? 1024 : 390,
       overlayRoute: source === 'overview' ? 'overview' : source === 'computer' ? 'hosts' : 'none' }, { shallow: true });
     const component = source === 'overview' ? 'OverviewPage' : source === 'computer' ? 'HostsView' : 'HomeSessionsTab';
@@ -18,11 +30,21 @@ for (const source of ['home', 'split', 'computer', 'overview']) for (const kind 
     const ui = await screen(t, component, child.args[0]);
     if (component !== 'HostsView') ui.instance.aboutToAppear?.();
     await settle(); ui.refresh();
-    if (source === 'computer') { await click(ui, 'Desktop H'); await click(ui, 'Sessions'); }
+    if (source === 'computer') {
+      await click(ui, 'Desktop H'); await click(ui, 'Sessions');
+      absent(ui, 'Review task');
+      absent(ui, 'Other desktop session');
+    }
     await click(ui, kind === 'task' ? 'Review task' : 'Search repair'); await settle(); root.refresh();
     if (kind === 'task') {
       assert.equal(root.instance.overlayRoute, 'task');
       assert.equal(f.store.activeSessionId, null);
+      const task = root.nodes().find(node => node.args[0]?.taskId === 'task-1');
+      assert.ok(task, 'task destination is rendered');
+      assert.equal(task.args[0].hostId, 'H');
+      assert.equal(task.args[0].taskId, 'task-1');
+      root.instance.onBackPress();
+      assert.equal(root.instance.overlayRoute, source === 'overview' ? 'overview' : 'none');
     } else {
       assert.equal(f.store.activeSessionId, 'H/S');
       assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H', 'S']]);
@@ -230,18 +252,11 @@ for (const temperature of ['cold', 'warm']) {
   }
 }
 
-// Headless lifecycle delivery. OS dispatch, widgets and Live Activity rendering
-// need device evidence; EntryAbility currently exposes only URI handling.
+// Notification links remain supplemental lifecycle checks. E10/E11 below begin
+// with production system registrations and generated controls/actions.
 for (const temperature of ['cold', 'warm']) for (const [id, source, uri, route] of [
   ['E08', 'notification session', 'kettu://session?host=H&id=S', 'session'],
   ['E08', 'notification usage', 'kettu://usage?host=H', 'usage'],
-  ['E10', 'widget session', 'kettu://session?host=H&id=S', 'session'],
-  ['E10', 'widget task', 'kettu://task?host=H&id=task-1', 'task'],
-  ['E10', 'widget plus', 'kettu://new-session', 'create'],
-  ['E10', 'widget usage', 'kettu://usage?host=H', 'usage'],
-  ['E11', 'activity session', 'kettu://session?host=H&id=S', 'session'],
-  ['E11', 'activity usage', 'kettu://usage?host=H', 'usage'],
-  ['E11', 'expired activity', 'kettu://', 'none'],
 ]) test(`${id} ${temperature} ${source} delivered URI`, async t => {
   const f = fixture(t); f.store.closeSession();
   const native = await abilityFixture(t, f.store);
@@ -250,6 +265,214 @@ for (const temperature of ['cold', 'warm']) for (const [id, source, uri, route] 
   if (route === 'session') assert.equal(f.store.activeSessionId, 'H/S');
   if (route === 'create') assert.equal(f.rpc('sessions.create').length, 0);
 });
+
+function widgetData(t, { task = false } = {}) {
+  const f = fixture(t, { session: { title: 'Session H', status: 'running', updatedAt: Date.now() } });
+  f.addHost('H2');
+  f.addHost('idle', { name: 'Idle computer' });
+  const wire = f.clients.get('H2').wire;
+  f.store.receiveUpdate('H2', response(wire, wire.listSessions(), [rawSession({ title: 'Session H2', status: 'running' })]));
+  const idle = f.clients.get('idle').wire;
+  f.store.receiveUpdate('idle', response(idle, idle.listSessions(), []));
+  if (task) seedTask(f, 'H2', 'task-session');
+  f.store.closeSession();
+  f.store.selectedHostId = 'H';
+  f.store.usageLimits = usageLimitsCards(['H', 'H2'].map(hostId => ({ id: hostId, name: `Desktop ${hostId}`,
+    connected: true, agents: [{ id: 'codex', name: 'Codex', account: { kind: 'account', label: `Plan ${hostId}`,
+      email: `${hostId}@example.test` }, limits: [{ window: 'weekly', label: 'Weekly', usedPercent: 95,
+      observedAt: Date.now(), resetsAt: Date.now() + 3600000, state: 'ok' }] }] })));
+  return f;
+}
+
+// a1961418 SessionsSnapshot.filtered/availableHosts and OverviewProvider.read.
+// Overview's computer filter applies to session rows; usage accounts stay global.
+// FormDimension 3 is 2x4 (medium); 4 is 4x4 (large). Overview renders one/two rows.
+const widgetLayouts = [
+  { name: 'Sessions', size: 'medium', dimension: 3 },
+  { name: 'Sessions', size: 'large', dimension: 4 },
+  { name: 'Overview', size: 'medium', dimension: 3 },
+  { name: 'Overview', size: 'large', dimension: 4 },
+];
+for (const dimension of [3, 4]) test(`E10 Overview dimension ${dimension} respects its row capacity with mixed targets`, async t => {
+  const f = widgetData(t, { task: true });
+  const card = await widgetFixture(t, f, 'Overview', dimension);
+  await card.chooseComputer('All computers');
+  visible(card.ui, 'Review task');
+  if (dimension === 3) absent(card.ui, 'Session H');
+  else visible(card.ui, 'Session H');
+  absent(card.ui, 'Session H2');
+  visible(card.ui, 'New');
+});
+
+for (const { name, size, dimension } of widgetLayouts) {
+  test(`E10 ${name} ${size} card selects one/all loaded computers using its real control`, async t => {
+    const f = widgetData(t);
+    const card = await widgetFixture(t, f, name, dimension);
+    await card.chooseComputer('All computers');
+    visible(card.ui, 'Session H');
+    if (name === 'Overview' && size === 'medium') absent(card.ui, 'Session H2');
+    else visible(card.ui, 'Session H2');
+    await card.chooseComputer('Desktop H2');
+    absent(card.ui, 'Session H'); visible(card.ui, 'Session H2');
+    if (name === 'Overview') { visible(card.ui, 'Plan H'); visible(card.ui, 'Plan H2'); }
+    await card.chooseComputer('Idle computer');
+    absent(card.ui, 'Session H'); absent(card.ui, 'Session H2'); absent(card.ui, 'Review task');
+    await card.chooseComputer('All computers');
+    visible(card.ui, 'Session H');
+    if (name === 'Overview' && size === 'medium') absent(card.ui, 'Session H2');
+    else visible(card.ui, 'Session H2');
+    assert.equal(f.rpc('sessions.open').length, 0, 'changing card filter never opens a conversation');
+  });
+
+  for (const temperature of ['cold', 'warm']) for (const target of ['session', 'task']) {
+    test(`E10 ${name} ${size} ${temperature} card ${target} control delivers its source H2 target`, async t => {
+      const f = widgetData(t, { task: target === 'task' });
+      const card = await widgetFixture(t, f, name, dimension);
+      await card.chooseComputer('Desktop H2');
+      await card.click(target === 'session' ? 'Session H2' : 'Review task', temperature);
+      assert.equal(card.native.root.instance.overlayRoute, target);
+      assert.equal(f.store.activeSessionId, target === 'session' ? 'H2/S' : null);
+      const root = render('Index', {}, { view: card.native.root.instance, shallow: true });
+      if (target === 'session') {
+        assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
+      } else {
+        const page = root.nodes().find(node => node.args[0]?.taskId === 'task-1');
+        assert.ok(page, 'task destination exists'); assert.equal(page.args[0].hostId, 'H2');
+        assert.equal(f.rpc('sessions.open').length, 0);
+      }
+      assert.equal(f.rpc('permissions.respond').length, 0);
+    });
+  }
+}
+
+for (const temperature of ['cold', 'warm']) {
+  for (const { name, size, dimension } of widgetLayouts) test(`E10 ${name} ${size} ${temperature} plus uses ordinary new-session defaults after filtering to H2`, async t => {
+    const f = widgetData(t);
+    const normal = await screen(t, 'NewSessionPage', { store: f.store, hosts: f.store.hosts });
+    normal.instance.aboutToAppear(); await settle(); normal.refresh();
+    const expected = [normal.instance.hostId, normal.instance.projectPath, normal.instance.prompt];
+    normal.instance.aboutToDisappear();
+    const card = await widgetFixture(t, f, name, dimension);
+    await card.chooseComputer('Desktop H2');
+    // SessionsHeader draws a plus icon followed by Text("New") in both sizes.
+    await card.click('New', temperature);
+    assert.equal(card.native.root.instance.overlayRoute, 'create');
+    const root = render('Index', {}, { view: card.native.root.instance, shallow: true });
+    const page = root.nodes().find(node => node.type === 'NewSessionPage'); assert.ok(page);
+    const actual = await screen(t, 'NewSessionPage', page.args[0]);
+    actual.instance.aboutToAppear(); await settle(); actual.refresh();
+    assert.deepEqual([actual.instance.hostId, actual.instance.projectPath, actual.instance.prompt], expected);
+    assert.equal(f.rpc('sessions.create').length, 0);
+    assert.equal(f.rpc('sessions.send').length, 0);
+  });
+
+  for (const dimension of [3, 4]) test(`E10 Overview dimension ${dimension} ${temperature} limit control opens the account's computer despite H2 filter`, async t => {
+    const f = widgetData(t);
+    const card = await widgetFixture(t, f, 'Overview', dimension);
+    await card.chooseComputer('Desktop H2');
+    await card.click('Plan H', temperature);
+    assert.equal(card.native.root.instance.overlayRoute, 'usage');
+    const root = render('Index', {}, { view: card.native.root.instance, shallow: true });
+    const page = root.nodes().find(node => /Usage/.test(node.type));
+    assert.ok(page, 'usage destination is rendered'); assert.equal(page.args[0].hostId, 'H');
+    assert.equal(f.rpc('sessions.open').length, 0);
+  });
+}
+
+test('native form adapter preserves the production router parameters without inventing a URI', () => {
+  const params = { host: 'H2', id: '会话/1', nested: { action: 'open' } };
+  const want = formRouterWant({ action: 'router', abilityName: 'EntryAbility', params }, '41');
+  assert.deepEqual(want, { abilityName: 'EntryAbility', parameters: {
+    'ohos.extra.param.key.form_identity': '41', params: JSON.stringify(params),
+  } });
+  assert.deepEqual(formRouterWant({ action: 'router', abilityName: 'EntryAbility' }, '42'), {
+    abilityName: 'EntryAbility', parameters: { 'ohos.extra.param.key.form_identity': '42', params: '{}' },
+  });
+});
+
+test('native form lookup matches each card with its declaring provider across all profiles', () => {
+  const sessions = { name: 'Sessions', src: './ets/cards/Sessions.ets' };
+  const overview = { name: 'Overview', src: './ets/cards/Overview.ets' };
+  const profiles = { other: { forms: [{ name: 'Other' }] }, sessions: { forms: [sessions] }, overview: { forms: [overview] } };
+  const extension = (name, profile) => ({ name, type: 'form', srcEntry: `./ets/${name}.ets`,
+    metadata: [{ name: 'ohos.extension.form', resource: `$profile:${profile}` }] });
+  const otherProvider = extension('OtherProvider', 'other');
+  const sessionsProvider = extension('SessionsProvider', 'sessions');
+  const overviewProvider = extension('OverviewProvider', 'overview');
+  const module = { extensionAbilities: [{ type: 'service', name: 'Unrelated' }, otherProvider, sessionsProvider, overviewProvider] };
+  const read = [];
+  const readProfile = name => { read.push(name); return profiles[name]; };
+  assert.deepEqual(registeredForm(module, 'Overview', readProfile), { extension: overviewProvider, form: overview });
+  assert.deepEqual(read, ['other', 'sessions', 'overview']);
+  assert.deepEqual(registeredForm(module, 'Sessions', readProfile), { extension: sessionsProvider, form: sessions });
+  assert.throws(() => registeredForm(module, 'Missing', readProfile), {
+    code: 'ERR_ASSERTION', message: 'registered Missing system card',
+  });
+});
+
+function activityData(t) {
+  const f = fixture(t, { entries: [{ id: 'request', kind: 'tool', title: 'Run pwd', permission: {
+    requestId: 'request-H2', options: [{ id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { id: 'deny-once', name: 'Deny', kind: 'reject_once' }],
+  } }] });
+  f.addHost('H2'); f.store.closeSession(); f.store.selectedHostId = 'H';
+  return f;
+}
+
+// a1961418 WaitingRequestsActivity.LiveShown.link and RequestIntents. Use the
+// platform's published body/action WantAgents, including a signed state update.
+for (const temperature of ['cold', 'warm']) {
+  for (const kind of ['waiting', 'running', 'limit']) test(`E11 ${temperature} ${kind} activity body opens its H2 destination`, async t => {
+    const f = activityData(t), activity = await activityFixture(t, f);
+    await activity.receive({ kind, resetsAt: Date.now() + 3600000, window: 'weekly' });
+    await activity.body(temperature);
+    assert.equal(activity.native.root.instance.overlayRoute, kind === 'limit' ? 'usage' : 'session');
+    if (kind === 'limit') {
+      const root = render('Index', {}, { view: activity.native.root.instance, shallow: true });
+      const page = root.nodes().find(node => /Usage/.test(node.type));
+      assert.ok(page); assert.equal(page.args[0].hostId, 'H2');
+    } else {
+      assert.equal(f.store.activeSessionId, 'H2/S');
+      assert.deepEqual(f.rpc('sessions.open').map(call => [call.hostId, call.params.sessionId]), [['H2', 'S']]);
+    }
+    assert.equal(f.rpc('permissions.respond').length, 0, 'body tap never approves the request');
+  });
+
+  for (const state of ['expired', 'no target']) test(`E11 ${temperature} ${state} activity body wakes the application safely`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1800000000000 });
+    const f = activityData(t), activity = await activityFixture(t, f);
+    await activity.receive({});
+    const original = activity.current();
+    if (state === 'expired') {
+      // iOS LiveActivityPicker.activeStaleHorizon is 30 minutes.
+      t.mock.timers.tick(30 * 60 * 1000 + 1); await settle();
+    } else await activity.receive({ kind: 'waiting', count: 0, sessionId: undefined }, 'update');
+    const current = activity.current();
+    assert.notEqual(current, original, 'stale/empty state updates the system surface');
+    assert.match(current.title, /sync paused|open kettu/i);
+    assert.ok(!current.layoutData?.isServiceButtonsDisplayed || !current.layoutData?.serviceButtons?.some(button => /allow|deny/i.test(button.name)),
+      'inactive activity offers no stale permission action');
+    await activity.body(temperature);
+    assert.equal(activity.native.root.instance.overlayRoute, 'none');
+    assert.equal(f.store.activeSessionId, null);
+    assert.equal(activity.delivered.length, 1, 'home entry really reaches an ability');
+    assert.ok(activity.native.initialized.some(([name]) => name === 'foreground'));
+    assert.equal(f.rpc('sessions.open').length, 0); assert.equal(f.rpc('permissions.respond').length, 0);
+  });
+
+  for (const [label, optionId] of [['Allow once', 'allow-once'], ['Deny', 'deny-once']]) {
+    test(`E11 ${temperature} activity ${label} submits the source request without body navigation`, async t => {
+      const f = activityData(t), activity = await activityFixture(t, f);
+      await activity.receive({});
+      await activity.button(label, temperature);
+      assert.deepEqual(f.rpc('permissions.respond').map(call => [call.hostId, call.params]),
+        [['H2', { sessionId: 'S', requestId: 'request-H2', optionId }]]);
+      assert.equal(f.rpc('sessions.open').length, 0);
+      assert.equal(f.store.activeSessionId, null);
+      assert.notEqual(activity.native.root.instance.overlayRoute, 'session');
+    });
+  }
+}
 
 for (const choice of ['allow', 'deny', 'single choice']) test(`E09 headless AppStore response preserves source IDs for ${choice}`, async t => {
   const f = fixture(t, { entries: [{ id: 'request', kind: 'tool', title: 'Request', permission: {

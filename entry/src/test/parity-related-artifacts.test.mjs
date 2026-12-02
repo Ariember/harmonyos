@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
-import { artifact, session, snapshot, storeFixture, renderRelated, visible, click } from './parity/related-fixtures.mjs';
+import { artifact, host, session, snapshot, storeFixture, eventStoreFixture, renderRelated, visible, click } from './parity/related-fixtures.mjs';
 import { task, round } from './parity/related-workflow-fixtures.mjs';
+import { nativeModules } from './parity/arkui.mjs';
 
 const versions = [4, 3, 2, 1].map(version => ({ version, createdAt: version, size: 20, author: 's1', note: `Revision ${version}` }));
 const content = version => ({ title: 'Release notes', version, html: '', type: { name: 'document' }, files: [{ path: 'document.md', type: 'text/markdown', size: 20 }] });
@@ -58,6 +59,119 @@ async function viewer(extra = {}) {
   await click(result.ui, 'Release notes');
   return result;
 }
+
+class ResourceResponse {
+  setResponseHeader(value) { this.headers = value; }
+  setResponseEncoding(value) { this.encoding = value; }
+  setResponseCode(value) { this.code = value; }
+  setReasonMessage(value) { this.reason = value; }
+  setResponseMimeType(value) { this.type = value; }
+  setResponseData(value) { this.data = value; }
+  setResponseIsReady(value) { this.ready = value; }
+}
+
+// This server owns its records. Tests change them before emitting a real host event;
+// only production RPC/event handling can update the store or the visible viewer.
+async function liveLibrary(t, { arts = [artifact({ kind: 'page' })], requestHost } = {}) {
+  const records = new Map(arts.map(art => [`${art.hostId}/${art.id}`, { ...art }]));
+  const reloads = [];
+  const native = nativeModules({ WebResourceResponse: ResourceResponse,
+    webview: { WebviewController: class {
+      refresh() { reloads.push(this); }
+      loadUrl() { reloads.push(this); }
+      loadData() { reloads.push(this); }
+    } },
+  });
+  const f = eventStoreFixture(t, {
+    hosts: [{ ...host }, { ...host, id: 'h2', name: 'Other desk' }],
+    async requestHost(hostId, method, params) {
+      if (requestHost && method === 'artifacts.consent') return requestHost(hostId, method, params);
+      const art = records.get(`${hostId}/${params.id}`);
+      const version = params.version ?? art?.version;
+      const marker = `${hostId}/${params.id}/revision-${version}`;
+      if (method === 'artifacts.list') return params.deleted ? [] : [...records.values()]
+        .filter(row => row.hostId === hostId).map(row => ({ ...row, type: row.kind, canvas: row.kind === 'canvas' }));
+      if (method === 'artifacts.read') {
+        assert.ok(art, `Unexpected artifact ${hostId}/${params.id}`);
+        if (art.kind === 'page') return { title: art.title, version, html: `<h1>${marker}</h1>`, files: [] };
+        const path = art.kind === 'document' ? 'document.md' : `${art.kind}.json`;
+        return { title: art.title, version, html: '', type: { name: art.kind },
+          files: [{ path, type: art.kind === 'document' ? 'text/markdown' : 'application/json' }] };
+      }
+      if (method === 'artifacts.file') {
+        let source = `# ${marker}`;
+        if (params.path === 'slides.json') source = JSON.stringify({ title: marker, slides: [{ title: marker, text: marker }] });
+        if (params.path === 'canvas.json') source = JSON.stringify({ canvases: [{ id: 'board', name: marker }],
+          pages: [{ id: 'page', name: marker, canvas: 'board', file: 'page.html', width: 800, height: 600 }] });
+        if (params.path.endsWith('.html')) source = `<h1>${marker}</h1>`;
+        return { bytes: Buffer.from(source).toString('base64') };
+      }
+      if (method === 'artifacts.versions') return versions;
+      if (method === 'artifacts.comments') return [];
+      if (method === 'artifacts.watch' || method === 'artifacts.unwatch') return {};
+      if (method === 'host.info') return { sharing: false };
+      if (method === 'sharing.status') return { published: [] };
+      throw new Error(`Unexpected artifact RPC ${method}`);
+    },
+  });
+  f.store.showArtifactLibrary(true);
+  await f.settle();
+  const mounted = new Set();
+  const activate = async ui => {
+    for (const instance of new Set([ui.instance, ...ui.nodes().map(node => node.instance)])) {
+      if (mounted.has(instance)) continue;
+      mounted.add(instance);
+      await instance.aboutToAppear?.();
+    }
+    for (const node of ui.nodes()) {
+      if (node.attrs.onVisibleAreaChange && node.instance.detail) node.attrs.onVisibleAreaChange[1](true, 1);
+    }
+    await f.settle();
+    ui.refresh();
+  };
+  t.after(() => {
+    for (const instance of mounted) instance.aboutToDisappear?.();
+    f.store.showArtifactLibrary(false);
+  });
+  return { ...f, records, reloads,
+    async open(hostId = 'h1', id = 'art1') {
+      const ui = await renderRelated('ArtifactsTabView', { store: f.store }, {
+        view: new (native.load('pages/ArtifactsTabView.ets').ArtifactsTabView.View)(),
+      });
+      await activate(ui);
+      await click(ui, records.get(`${hostId}/${id}`).title);
+      await activate(ui);
+      return ui;
+    },
+  };
+}
+
+function renderedArtifact(ui) {
+  ui.refresh();
+  const web = ui.nodes().find(node => node.type === 'Web' && node.instance.detail);
+  assert.ok(web, 'The opened artifact must reach the visible Web renderer');
+  const response = web.attrs.onInterceptRequest({ request: { getRequestUrl: () => web.args[0].src } });
+  assert.equal(response.code, 200);
+  return { web, html: response.data };
+}
+
+test('Related event transport delivers delayed receipts and errors to their source host', async t => {
+  const f = eventStoreFixture(t, { hosts: [{ ...host }, { ...host, id: 'h2', name: 'Other desk' }],
+    requestHost: async () => undefined });
+  const first = f.store.requestHost('h1', 'artifacts.consent', { requestId: 'consent1', allow: true });
+  const second = f.store.requestHost('h2', 'artifacts.consent', { requestId: 'consent1', allow: false });
+  const failed = assert.rejects(first, error => error.code === 'timeout' && error.message === 'Host reply timed out');
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests[0].id, f.requests[1].id, 'Both connections deliberately use the same wire request ID');
+  f.reply('h2', f.requests[1].id, { saved: false });
+  assert.deepEqual(await second, { saved: false });
+  f.fail('h1', f.requests[0].id, 'timeout', 'Host reply timed out');
+  await failed;
+  assert.deepEqual(f.calls, [
+    ['h1', 'artifacts.consent', { requestId: 'consent1', allow: true }],
+    ['h2', 'artifacts.consent', { requestId: 'consent1', allow: false }],
+  ]);
+});
 
 async function artifactCard(extra = {}, storeExtra = {}) {
   const parsed = snapshot([{ id: 'entry1', kind: 'artifact', timestamp: 1, artifactId: 'art1',
@@ -123,18 +237,62 @@ for (const [kind, path] of [['page', null], ['document', 'document.md'], ['slide
   });
 }
 
-for (const pinned of [false, true]) {
-  test(`J03 version event ${pinned ? 'preserves selected v2' : 'refreshes latest to v5'}`, async () => {
-    const { store, ui } = await viewer();
-    if (pinned) { await click(ui, 'Version history'); await click(ui, 'v2'); }
-    const wire = new LiveSessions('h1', 'Desk');
-    const update = wire.receive({ type: 'event', event: { type: 'artifacts.version', id: 'art1', version: 5 } });
-    assert.ok(update && Object.keys(update).length > 0, 'Version event must reach the viewer/store');
-    store.artifacts = [artifact({ version: 5 })]; ui.refresh();
-    const preview = ui.nodes().find(n => n.type === 'ArtifactPreview' && n.args[0].detail);
-    assert.ok(preview); assert.equal(preview.args[0].art.version, pinned ? 2 : 5);
+for (const kind of ['page', 'document', 'slides', 'canvas']) {
+  for (const pinned of [false, true]) {
+    test(`J03 ${kind} version event ${pinned ? 'preserves selected v2' : 'refreshes latest to v5'} in the visible renderer`, async t => {
+      const f = await liveLibrary(t, { arts: [artifact({ kind })] });
+      const ui = await f.open();
+      assert.ok(renderedArtifact(ui).html.includes('h1/art1/revision-4'));
+      if (pinned) {
+        await click(ui, 'Version history'); await click(ui, 'v2');
+        await f.settle();
+        assert.ok(renderedArtifact(ui).html.includes('h1/art1/revision-2'));
+      }
+      const before = f.calls.length;
+      f.records.get('h1/art1').version = 5;
+      await f.emit('h1', { type: 'artifacts.version', id: 'art1', version: 5 });
+      assert.ok(renderedArtifact(ui).html.includes(`h1/art1/revision-${pinned ? 2 : 5}`),
+        'The emitted version event must update the displayed content while preserving an explicitly selected version');
+      const reads = f.calls.slice(before).filter(call => ['artifacts.read', 'artifacts.file'].includes(call[1]));
+      if (pinned) assert.equal(reads.length, 0, 'A new head must preserve the selected older content');
+      else assert.ok(reads.some(([source, method, params]) => source === 'h1' && method === 'artifacts.read' &&
+        params.id === 'art1' && (params.version === undefined || params.version === 5)), 'Read the announced version from its host');
+    });
+  }
+}
+
+for (const [otherHost, otherId] of [['h2', 'art1'], ['h1', 'art2']]) {
+  test(`J03 version events isolate the visible h1/art1 from ${otherHost}/${otherId}`, async t => {
+    const f = await liveLibrary(t, { arts: [artifact({ kind: 'page' }),
+      artifact({ hostId: otherHost, id: otherId, kind: 'page', title: 'Other artifact' })] });
+    const ui = await f.open();
+    const other = await f.open(otherHost, otherId);
+    const before = f.calls.length;
+    f.records.get('h1/art1').version = 5;
+    await f.emit('h1', { type: 'artifacts.version', id: 'art1', version: 5 });
+    assert.ok(renderedArtifact(other).html.includes(`${otherHost}/${otherId}/revision-4`));
+    assert.equal(f.calls.slice(before).filter(([source, method, params]) =>
+      source === otherHost && method === 'artifacts.read' && params.id === otherId).length, 0);
+    assert.ok(renderedArtifact(ui).html.includes('h1/art1/revision-5'), 'The matching visible viewer must consume its event');
   });
 }
+
+test('J03 artifacts.changed reaches the mounted library and rereads only the emitting host', async t => {
+  const f = await liveLibrary(t, { arts: [artifact({ kind: 'page' }),
+    artifact({ hostId: 'h2', kind: 'page', title: 'Other host artifact' })] });
+  const ui = await renderRelated('ArtifactsTabView', { store: f.store }, { shallow: true });
+  ui.instance.aboutToAppear();
+  t.after(() => ui.instance.aboutToDisappear?.());
+  visible(ui, 'Release notes'); visible(ui, 'Other host artifact');
+  const before = f.calls.length;
+  f.records.get('h1/art1').title = 'Updated release notes';
+  await f.emit('h1', { type: 'artifacts.changed' });
+  visible(ui, 'Updated release notes'); visible(ui, 'Other host artifact');
+  assert.equal(ui.find('Release notes'), undefined);
+  assert.deepEqual(f.calls.slice(before).filter(call => call[1] === 'artifacts.list'), [
+    ['h1', 'artifacts.list', {}], ['h1', 'artifacts.list', { deleted: true }],
+  ]);
+});
 
 test('J04 version history selects v2 and restore submits current baseVersion v4', async () => {
   const calls = [];
@@ -437,32 +595,114 @@ test('Z04 artifact resources accept only listed same-origin paths and block exte
   assert.equal(web.attrs.onLoadIntercept({ data: { getRequestUrl: () => 'https://other.test', isMainFrame: () => true } }), true);
 });
 
-for (const [allow, result] of [[true, 'settled'], [false, 'settled'], [true, 'refresh'], [true, 'offline'], [true, 'timeout']]) {
-  test(`Z04 runtime consent allow=${allow} result=${result} preserves request identity`, async () => {
-    const calls = [];
-    const { ui } = await viewer({ async requestHost(h, method, params) {
-      calls.push([h, method, params]);
-      if (method === 'artifacts.consent') {
-        if (result === 'offline' || result === 'timeout') throw new Error(result);
-        if (result === 'settled') throw Object.assign(new Error('Already answered'), { code: 'not_found' });
-        return {};
+const consentAsk = (extra = {}) => ({ requestId: 'consent1', artifactId: 'art1',
+  title: 'Read project files', project: '/app', capability: 'files', ...extra });
+const hasConsent = (ui, title = 'Read project files') => {
+  ui.refresh();
+  return ui.texts().some(text => text.includes(title));
+};
+
+for (const allow of [false, true]) {
+  for (const result of ['accepted', 'already settled', 'offline', 'timeout']) {
+    test(`Z04 visible runtime consent allow=${allow} result=${result} preserves host/request and receipt state`, async t => {
+      const f = await liveLibrary(t, { requestHost: async () => undefined });
+      const ui = await f.open();
+      assert.ok(renderedArtifact(ui).html.includes('h1/art1/revision-4'));
+      const ask = consentAsk();
+      await f.emit('h1', { type: 'artifacts.consentAsked', ask });
+      assert.ok(hasConsent(ui), 'The delivered request must appear on the visible artifact');
+      const answering = ui.click(allow ? 'Allow' : 'Don’t allow');
+      await f.settle();
+      const sent = f.requests.filter(request => request.method === 'artifacts.consent');
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].hostId, 'h1');
+      assert.deepEqual(sent[0].params, { requestId: 'consent1', allow });
+      const button = ui.find(allow ? 'Allow' : 'Don’t allow');
+      if (button) {
+        const ancestors = [];
+        for (let node = button; node?.attrs; node = node.parent) ancestors.push(node);
+        assert.ok(ancestors.some(node => node.attrs.enabled === false), 'The pending answer must prevent duplicate submission');
       }
-      return artifactReply(method, params, [artifact()]);
-    } });
-    const wire = new LiveSessions('h1', 'Desk');
-    const update = wire.receive({ type: 'event', event: { type: 'artifacts.consentAsked', ask: {
-      requestId: 'consent1', artifactId: 'art1', title: 'Read project files', project: '/app', capability: 'files',
-    } } });
-    assert.ok(update && Object.keys(update).length > 0, 'Consent event must reach the matching viewer');
-    await click(ui, allow ? 'Allow' : 'Deny');
-    assert.deepEqual(calls.find(c => c[1] === 'artifacts.consent')?.[2], { requestId: 'consent1', allow });
-    if (result === 'offline' || result === 'timeout') visible(ui, result);
-    else {
-      const settled = wire.receive({ type: 'event', event: { type: 'artifacts.consentSettled', requestId: 'consent1', artifactId: 'art1', reload: result === 'refresh' } });
-      assert.ok(settled && Object.keys(settled).length > 0, 'Settlement must reach the viewer');
-      ui.refresh(); assert.equal(ui.find('Read project files'), undefined);
-      assert.equal(calls.filter(c => c[1] === 'artifacts.consent').length, 1);
-    }
+      if (result === 'accepted') f.reply('h1', sent[0].id, {});
+      else f.fail('h1', sent[0].id, result === 'already settled' ? 'not_found' : result,
+        result === 'already settled' ? 'Already answered' : `Consent answer failed: ${result}`);
+      await answering;
+      await f.settle();
+      if (result === 'offline' || result === 'timeout') {
+        assert.ok(hasConsent(ui), 'A failed answer keeps the same question available for retry');
+        visible(ui, result);
+        const retrying = ui.click(allow ? 'Allow' : 'Don’t allow');
+        await f.settle();
+        const retry = f.requests.filter(request => request.method === 'artifacts.consent');
+        assert.equal(retry.length, 2);
+        assert.equal(retry[1].hostId, 'h1');
+        assert.deepEqual(retry[1].params, { requestId: 'consent1', allow });
+        f.reply('h1', retry[1].id, {});
+        await retrying;
+        await f.settle();
+      }
+      assert.equal(hasConsent(ui), false, 'The host receipt removes the question, including one already settled on another device');
+      const before = f.calls.length;
+      await f.emit('h1', { type: 'artifacts.consentSettled', requestId: 'consent1', artifactId: 'art1', reload: false });
+      assert.equal(hasConsent(ui), false);
+      assert.equal(f.calls.slice(before).filter(call => call[1] === 'artifacts.consent').length, 0);
+    });
+  }
+}
+
+for (const [otherHost, otherId] of [['h2', 'art1'], ['h1', 'art2']]) {
+  test(`Z04 consent and settlement for ${otherHost}/${otherId} leave the h1/art1 question unchanged`, async t => {
+    const f = await liveLibrary(t, { arts: [artifact({ kind: 'page' }),
+      artifact({ hostId: otherHost, id: otherId, kind: 'page', title: 'Other artifact' })] });
+    const ui = await f.open();
+    const other = await f.open(otherHost, otherId);
+    const ask = consentAsk();
+    await f.emit('h1', { type: 'artifacts.consentAsked', ask });
+    await f.emit('h1', { type: 'artifacts.consentAsked', ask });
+    assert.ok(hasConsent(ui), 'The matching request appears once even when its event is repeated');
+    assert.equal(ui.nodes().filter(node => node.type === 'Button' && node.args[0] === 'Allow').length, 1);
+    assert.equal(hasConsent(other), false);
+    const next = consentAsk({ requestId: 'consent2', title: 'Next project question' });
+    await f.emit('h1', { type: 'artifacts.consentAsked', ask: next });
+    assert.ok(hasConsent(ui));
+    assert.equal(hasConsent(ui, next.title), false, 'Questions wait in order while the first is unanswered');
+    const otherRequest = otherHost === 'h2' ? 'consent1' : 'other-consent';
+    await f.emit(otherHost, { type: 'artifacts.consentAsked', ask: consentAsk({
+      requestId: otherRequest, artifactId: otherId, title: 'Other project question',
+    }) });
+    assert.ok(hasConsent(other, 'Other project question'));
+    assert.equal(hasConsent(ui, 'Other project question'), false);
+    await f.emit(otherHost, { type: 'artifacts.consentSettled', requestId: otherRequest, artifactId: otherId, reload: false });
+    assert.ok(hasConsent(ui));
+    assert.equal(hasConsent(other, 'Other project question'), false);
+    await f.emit('h1', { type: 'artifacts.consentSettled', requestId: 'unrelated-request', artifactId: 'art1', reload: false });
+    assert.ok(hasConsent(ui));
+    await f.emit('h1', { type: 'artifacts.consentSettled', requestId: 'consent1', artifactId: 'art1', reload: false });
+    assert.equal(hasConsent(ui), false);
+    assert.ok(hasConsent(ui, next.title), 'Settlement removes only the matching request and reveals the next one');
+    assert.equal(f.calls.filter(call => call[1] === 'artifacts.consent').length, 0, 'Remote settlement must not send an answer');
+  });
+}
+
+for (const reload of [false, true]) {
+  test(`Z04 settlement reload=${reload} refreshes only the matching visible artifact Web renderer`, async t => {
+    const f = await liveLibrary(t, { arts: [artifact({ kind: 'page' }),
+      artifact({ id: 'art2', kind: 'page', title: 'Other artifact' }),
+      artifact({ hostId: 'h2', kind: 'page', title: 'Other host artifact' })] });
+    const views = [await f.open(), await f.open('h1', 'art2'), await f.open('h2', 'art1')];
+    const initial = views.map(ui => renderedArtifact(ui).web.args[0]);
+    await f.emit('h1', { type: 'artifacts.consentAsked', ask: consentAsk() });
+    assert.ok(hasConsent(views[0]));
+    const before = f.reloads.length;
+    await f.emit('h1', { type: 'artifacts.consentSettled', requestId: 'consent1', artifactId: 'art1', reload });
+    assert.equal(hasConsent(views[0]), false, 'Settlement removes the question');
+    const reloaded = views.map((ui, index) => {
+      const next = renderedArtifact(ui).web.args[0];
+      return f.reloads.slice(before).includes(initial[index].controller) ||
+        next.src !== initial[index].src || next.controller !== initial[index].controller;
+    });
+    assert.deepEqual(reloaded, [reload, false, false], 'Only a matching reload request refreshes the page');
+    assert.equal(f.calls.filter(call => call[1] === 'artifacts.consent').length, 0);
   });
 }
 

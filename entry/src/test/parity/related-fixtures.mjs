@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { LiveSessions } from '../../main/ets/state/LiveSessions.ts';
 import { ConversationRows } from '../../../../kettu_kit/src/main/ets/model/Conversation.ts';
 import { standardBotLimits, standardPermissionScope } from '../../../../kettu_kit/src/main/ets/model/BotModels.ts';
+import { HostCallError, HostSessions } from '../../main/ets/state/HostSessions.ts';
+import { arkModule } from './arkui.mjs';
 
 export const host = { id: 'h1', name: 'Desk', platform: 'linux', connection: 'connected', signal: 'connected' };
 export const session = {
@@ -75,6 +77,58 @@ export function storeFixture(extra = {}) {
     ...extra,
   };
   return { store, calls };
+}
+
+// Only the transport is doubled. Events and replies use the same HostSessions/AppStore path
+// as AppStore.newLink; return undefined from requestHost to answer later with reply/fail.
+export function eventStoreFixture(t, extra = {}) {
+  const { requestHost, ...initial } = extra;
+  const { AppStore } = arkModule('state/AppStore.ets', { HostCallError, HostSessions });
+  const store = Object.assign(new AppStore(), {
+    onboardingFinished: true, languagePreference: 'en', hosts: [{ ...host }], ...initial,
+  });
+  const calls = [];
+  const requests = [];
+  const unexpected = [];
+  const clients = new Map();
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+  function reply(hostId, requestId, result) {
+    clients.get(hostId).receive({ type: 'response', id: requestId, result });
+  }
+  function fail(hostId, requestId, code, message) {
+    clients.get(hostId).receive({ type: 'error', id: requestId, error: { code, message } });
+  }
+  for (const row of store.hosts) {
+    const client = new HostSessions(row.id, row.name, async raw => {
+      const request = JSON.parse(raw);
+      calls.push([row.id, request.method, request.params]);
+      requests.push({ hostId: row.id, ...request });
+      try {
+        assert.ok(requestHost, `Unexpected host request ${request.method}`);
+        const result = await requestHost(row.id, request.method, request.params);
+        if (result !== undefined) reply(row.id, request.id, result);
+      } catch (error) {
+        if (error.message.startsWith('Unexpected')) unexpected.push(error.message);
+        if (error.code) fail(row.id, request.id, error.code, error.message);
+        else throw error;
+      }
+    }, update => store.receiveUpdate(row.id, update));
+    clients.set(row.id, client);
+    store.clients.set(row.id, client);
+  }
+  t.after(() => {
+    for (const client of clients.values()) client.close();
+    clearTimeout(store.heldTimer);
+    for (const timer of store.draftTimers.values()) clearTimeout(timer);
+    assert.deepEqual(unexpected, [], 'Every fixture RPC must match the production protocol');
+  });
+  return { store, calls, requests, clients, reply, fail, settle,
+    async emit(hostId, event) {
+      assert.ok(clients.has(hostId), `Unknown event source ${hostId}`);
+      clients.get(hostId).receive({ type: 'event', event });
+      await settle();
+    },
+  };
 }
 
 export async function renderRelated(name, props = {}, options = {}) {

@@ -2,21 +2,43 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
-import { fixture, screen, visible, absent, click, change, settle, agent, human, rawSession } from './parity/entries-fixture.mjs';
+import { fixture, screen, visible, absent, click, change, settle, agent, human, rawSession, deferred, event, response } from './parity/entries-fixture.mjs';
 import { seedTask, taskSession } from './parity/entries-records.mjs';
+import { notificationChoices } from './parity/entries-notification-choices.mjs';
+import { nativeBoundary } from './parity/workspace-native.mjs';
 
-async function detail(t, options = {}) {
+async function detail(t, options = {}, boundary) {
   const f = fixture(t, options);
   const routes = [];
   const ui = await screen(t, 'SessionDetailPage', { store: f.store, sessionId: f.id,
     onOpenSession: id => routes.push(id), onOpenBot: (host, bot) => routes.push([host, bot]),
-    onBack: () => routes.push('back') });
+    onBack: () => routes.push('back') }, boundary ? {
+      view: new (boundary.load('pages/SessionDetailPage.ets').SessionDetailPage.View)(),
+    } : {});
   return { ...f, ui, routes };
 }
-async function menu(t, options = {}) {
-  const f = await detail(t, options);
+async function menu(t, options = {}, boundary) {
+  const f = await detail(t, options, boundary);
   await click(f.ui, 'Search repair');
   return f;
+}
+
+function summaryEvent(f, summary, hostId = 'H') {
+  f.store.receiveUpdate(hostId, event(f.clients.get(hostId).wire, { type: 'session.summary', summary }));
+}
+
+function row(ui, title) {
+  let node = ui.find(title);
+  assert.ok(node, `Expected session row ${title}`);
+  while (node && node.type !== 'ListItem') node = node.parent;
+  assert.ok(node, `Expected list item for ${title}`);
+  return node;
+}
+
+function descendants(node) { return node.children.flatMap(child => [child, ...descendants(child)]); }
+
+async function reopenMenu(ui) {
+  if (!ui.find('Copy session ID')) await click(ui, 'Search repair');
 }
 
 for (const dismiss of ['title', 'outside']) test(`M01 title menu shows agent/model/tokens and dismisses by ${dismiss}`, async t => {
@@ -82,19 +104,45 @@ for (const entry of ['title', 'breadcrumb']) for (const existingTask of [false, 
   });
 }
 
-for (const botExists of [false, true]) for (const refused of [false, true]) {
-  test(`M05 Bot work session botExists=${botExists} refused=${refused}`, async t => {
-    const f = await detail(t, { session: { origin: 'bot_work', bot: { botId: 'bot-1', role: 'work', requestId: 'work-1' } } });
-    if (botExists) f.store.bots.push({ id: 'bot-1', hostId: 'H', name: 'Helper' });
-    f.replies.set('bots.detachSession', () => {
-      if (refused) throw new Error('Host refused');
-      return {};
-    });
+for (const botExists of [false, true]) for (const outcome of ['success', 'refused', 'not detached']) {
+  test(`M05 Bot work session botExists=${botExists} ${outcome}`, async t => {
+    const botSession = rawSession({ origin: 'bot_work', bot: { botId: 'bot-1', role: 'work', requestId: 'work-1' } });
+    const f = await detail(t, { session: botSession });
+    f.addHost('H2');
+    summaryEvent(f, botSession);
+    summaryEvent(f, botSession, 'H2');
+    if (botExists) f.store.bots.push(parseBotView({ id: 'bot-1', name: 'Helper', handle: 'helper', agentId: 'codex',
+      mainSessionId: 'main', paused: false, avatar: { kind: 'preset', preset: 'fox', palette: 'amber' } }, 'H'));
+    const receipt = deferred(); t.after(() => receipt.resolve({ ok: false }));
+    f.replies.set('bots.detachSession', () => receipt.promise);
+    const list = await screen(t, 'HomeSessionsTab', { store: f.store });
+    absent(list, 'Search repair');
     await click(f.ui, 'Search repair');
     if (botExists) visible(f.ui, 'Open Bot chat'); else absent(f.ui, 'Open Bot chat');
-    await click(f.ui, 'Move to regular session');
-    assert.equal(f.calls.filter(call => call.params?.sessionId === 'S').length, 1);
-    if (refused) assert.ok(f.ui.texts().some(text => text.includes('refused')));
+    visible(f.ui, 'Move to regular session');
+    const action = f.ui.click('Move to regular session');
+    await settle(); f.ui.refresh();
+    assert.deepEqual(f.rpc('bots.detachSession').map(({ hostId, params }) => ({ hostId, params })),
+      [{ hostId: 'H', params: { sessionId: 'S' } }]);
+    absent(f.ui, 'Moved to regular sessions');
+    if (outcome === 'refused') receipt.reject(new HostCallError('internal', 'Detach refused'));
+    else receipt.resolve({ ok: outcome === 'success' });
+    await action; await settle();
+    if (outcome === 'success') summaryEvent(f, rawSession({ origin: 'user', bot: null }));
+    f.ui.refresh(); list.refresh();
+    if (outcome === 'success') {
+      visible(f.ui, 'Moved to regular sessions');
+      visible(list, 'Search repair');
+      assert.equal(f.store.sessions.find(item => item.id === 'H/S')?.origin, 'user');
+      await reopenMenu(f.ui);
+      absent(f.ui, 'Move to regular session'); absent(f.ui, 'Open Bot chat');
+      visible(f.ui, 'Pin');
+    } else {
+      absent(f.ui, 'Moved to regular sessions'); absent(list, 'Search repair');
+      assert.equal(f.store.botSessions.find(item => item.id === f.id)?.origin, 'bot_work');
+      if (outcome === 'refused') assert.ok(f.ui.texts().some(text => text.includes('Detach refused')));
+    }
+    assert.equal(f.store.botSessions.find(item => item.id === 'H2/S')?.origin, 'bot_work');
   });
 }
 test('M05 Bot main chat exposes its own management menu', async t => {
@@ -123,21 +171,49 @@ for (const finish of ['onSubmit', 'onBlur']) for (const [input, expected, count]
 
 for (const pinnedAt of [undefined, 10]) test(`M07 pin toggle pinnedAt=${pinnedAt}`, async t => {
   const f = await menu(t, { session: { pinnedAt } });
-  await click(f.ui, pinnedAt === undefined ? 'Pin' : 'Unpin');
-  assert.equal(f.rpc('sessions.pin').length, 1);
-  assert.deepEqual(f.rpc('sessions.pin')[0].params, { sessionId: 'S', pinned: pinnedAt === undefined });
+  summaryEvent(f, rawSession({ id: 'newer', title: 'Newer session', updatedAt: 1000 }));
+  const list = await screen(t, 'HomeSessionsTab', { store: f.store });
+  const pinned = pinnedAt === undefined;
+  const receipt = deferred(); t.after(() => receipt.resolve(null));
+  f.replies.set('sessions.pin', () => receipt.promise);
+  const label = pinned ? 'Pin' : 'Unpin'; visible(f.ui, label);
+  const action = f.ui.click(label); await settle();
+  assert.deepEqual(f.rpc('sessions.pin').map(({ hostId, params }) => ({ hostId, params })),
+    [{ hostId: 'H', params: { sessionId: 'S', pinned } }]);
+  receipt.resolve(null); await action; await settle();
+  summaryEvent(f, rawSession({ pinnedAt: pinned ? 100 : null }));
+  list.refresh(); f.ui.refresh();
+  const titles = list.texts().filter(text => ['Search repair', 'Newer session'].includes(text));
+  assert.deepEqual(titles, pinned ? ['Search repair', 'Newer session'] : ['Newer session', 'Search repair']);
+  assert.equal(descendants(row(list, 'Search repair')).some(node => node.type === 'KettuIcon' && node.args[0].icon === 'pin'), pinned);
+  await reopenMenu(f.ui); visible(f.ui, pinned ? 'Unpin' : 'Pin'); absent(f.ui, label);
 });
 
-for (const capability of [true, false, undefined]) for (const refused of [false, true]) {
-  test(`M08 Fork capability=${capability} refused=${refused}`, async t => {
-    const f = await detail(t, { thread: { capabilities: { forkSession: capability } } });
-    f.replies.set('sessions.fork', () => { if (refused) throw new Error('Fork refused'); return { id: 'forked', agentId: 'codex', status: 'ready' }; });
-    await click(f.ui, 'Search repair');
-    if (capability === false) { absent(f.ui, 'Fork'); assert.equal(f.calls.length, 0); return; }
-    await click(f.ui, 'Fork');
-    assert.equal(f.rpc('sessions.fork').length, 1);
-    assert.equal(f.rpc('sessions.fork')[0].params.sessionId, 'S');
-    assert.deepEqual(f.routes, refused ? [] : ['H/forked']);
+for (const source of ['H', 'H2']) for (const capability of [true, false, undefined]) for (const refused of [false, true]) {
+  test(`M08 Fork source=${source} agent capability=${capability} refused=${refused}`, async t => {
+    const f = fixture(t); f.addHost('H2');
+    f.replies.set('agents.list', (_request, hostId) => [{ id: 'codex', name: 'Codex',
+      capabilities: hostId === source && capability === undefined ? undefined :
+        { forkSession: hostId === source ? capability : capability === false } }]);
+    await f.store.refreshHostBotMeta('H'); await f.store.refreshHostBotMeta('H2');
+    await f.store.openSession(`${source}/S`);
+    const routes = [];
+    const ui = await screen(t, 'SessionDetailPage', { store: f.store, sessionId: `${source}/S`,
+      onOpenSession: id => routes.push(id) });
+    f.replies.set('sessions.fork', () => {
+      if (refused) throw new HostCallError('internal', 'Fork refused');
+      return rawSession({ id: 'forked', title: 'Forked session' });
+    });
+    await click(ui, 'Search repair');
+    if (capability === false) { absent(ui, 'Fork'); assert.equal(f.rpc('sessions.fork').length, 0); return; }
+    await click(ui, 'Fork');
+    assert.deepEqual(f.rpc('sessions.fork').map(({ hostId, params }) => ({ hostId, params })),
+      [{ hostId: source, params: { sessionId: 'S' } }]);
+    assert.deepEqual(routes, refused ? [] : [`${source}/forked`]);
+    if (refused) {
+      assert.equal(f.store.activeSessionId, `${source}/S`);
+      assert.ok(ui.texts().some(text => text.includes('Fork refused')));
+    }
   });
 }
 
@@ -150,35 +226,104 @@ test('M09 New sub-session carries source host and parent', async t => {
   assert.equal(form.args[0].parentId, 'S');
 });
 
-for (const attention of ['unread', 'read', 'needs_you']) test(`M10 attention=${attention}`, async t => {
+for (const attention of ['unread', 'none', 'permission', 'error']) test(`M10 attention=${attention}`, async t => {
   const f = await menu(t, { session: { attention } });
-  await click(f.ui, attention === 'unread' ? 'Mark as read' : 'Mark as unread');
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].params.sessionId, 'S');
-  assert.equal(f.calls[0].method, 'sessions.markUnread');
-  assert.equal(f.calls[0].params.unread, attention !== 'unread');
+  const list = await screen(t, 'HomeSessionsTab', { store: f.store });
+  const receipt = deferred(); t.after(() => receipt.resolve(null));
+  f.replies.set('sessions.markUnread', () => receipt.promise);
+  const unread = attention !== 'unread';
+  const label = unread ? 'Mark as unread' : 'Mark as read'; visible(f.ui, label);
+  const action = f.ui.click(label); await settle();
+  assert.deepEqual(f.rpc('sessions.markUnread').map(({ hostId, params }) => ({ hostId, params })),
+    [{ hostId: 'H', params: { sessionId: 'S', unread } }]);
+  receipt.resolve(null); await action; await settle();
+  summaryEvent(f, rawSession({ attention: unread ? 'unread' : 'none' }));
+  list.refresh(); f.ui.refresh();
+  assert.equal(list.find('Search repair').attrs.fontWeight, unread ? 'Bold' : 'Medium');
+  assert.equal(f.store.activeSummary.unread, unread);
+  await reopenMenu(f.ui); visible(f.ui, unread ? 'Mark as read' : 'Mark as unread'); absent(f.ui, label);
 });
 
-for (const muted of [undefined, false, true]) test(`M11 notification choice muted=${muted}`, async t => {
-  const f = await menu(t, { session: { muted } });
-  if (muted === undefined) { absent(f.ui, 'Mute'); absent(f.ui, 'Unmute'); return; }
-  await click(f.ui, muted ? 'Unmute' : 'Mute');
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0].hostId, 'H'); assert.equal(f.calls[0].params.sessionId, 'S');
+for (const muted of [undefined, false, true]) for (const outcome of ['success', 'refused']) {
+  test(`M11 host notification choices muted=${muted} ${outcome}`, async t => {
+    const f = await detail(t); f.addHost('H2');
+    const notifications = notificationChoices(f);
+    notifications.seed('H', muted === undefined ? undefined : muted ? ['other-session', 'S'] : ['other-session']);
+    notifications.seed('H2', muted ? ['other-host-session'] : ['other-host-session', 'S']);
+    await notifications.load('H'); await notifications.load('H2');
+    const other = notifications.state('H2');
+    await click(f.ui, 'Search repair');
+    if (muted === undefined) {
+      absent(f.ui, 'Mute'); absent(f.ui, 'Unmute'); assert.equal(f.rpc('notifications.set').length, 0); return;
+    }
+    const before = notifications.state('H');
+    const receipt = notifications.holdNextSet('H'); t.after(() => receipt.resolve());
+    const label = muted ? 'Unmute' : 'Mute'; visible(f.ui, label);
+    const action = f.ui.click(label); await settle(); f.ui.refresh();
+    const nextMuted = muted ? ['other-session'] : ['other-session', 'S'];
+    assert.deepEqual(f.rpc('notifications.set').map(({ hostId, params }) => ({ hostId, params })),
+      [{ hostId: 'H', params: { choices: { muted: nextMuted } } }]);
+    assert.deepEqual(notifications.state('H'), before, 'state waits for the host receipt');
+    await reopenMenu(f.ui); visible(f.ui, label);
+    if (outcome === 'refused') receipt.reject(new HostCallError('internal', 'Mute refused'));
+    else receipt.resolve();
+    await action; await settle(); f.ui.refresh(); await reopenMenu(f.ui);
+    visible(f.ui, outcome === 'refused' ? label : muted ? 'Mute' : 'Unmute');
+    absent(f.ui, outcome === 'refused' ? muted ? 'Mute' : 'Unmute' : label);
+    assert.deepEqual(notifications.state('H'), outcome === 'refused' ? before :
+      { ...before, choices: { ...before.choices, muted: nextMuted } });
+    assert.deepEqual(notifications.state('H2'), other);
+  });
+}
+
+test('notification choices fixture holds receipts and preserves host-scoped choices', async t => {
+  const f = fixture(t); f.addHost('H2');
+  const notifications = notificationChoices(f);
+  notifications.seed('H', ['other-session']); notifications.seed('H2', ['S']);
+  await notifications.load('H'); await notifications.load('H2');
+  const before = notifications.state('H');
+  const receipt = notifications.holdNextSet('H');
+  const reply = f.clients.get('H').call(f.wire.request('notifications.set', { choices: { muted: ['other-session', 'S'] } }));
+  await settle(); assert.deepEqual(notifications.state('H'), before);
+  receipt.resolve(); const update = await reply;
+  assert.deepEqual(update.result, { ...before, choices: { ...before.choices, muted: ['other-session', 'S'] } });
+  assert.deepEqual(notifications.state('H2').choices.muted, ['S']);
+  const refused = notifications.holdNextSet('H');
+  const failed = f.clients.get('H').call(f.wire.request('notifications.set', { choices: { muted: [] } }));
+  refused.reject(new HostCallError('internal', 'Mute refused'));
+  await assert.rejects(failed, /Mute refused/);
+  assert.deepEqual(notifications.state('H').choices.muted, ['other-session', 'S']);
 });
 
 const pr = number => ({ number, url: `https://github.com/KettuAI/harmonyos/pull/${number}`, owner: 'KettuAI', repo: 'harmonyos', state: 'open' });
-for (const [name, session, labels] of [
-  ['empty', { prs: [] }, []], ['one', { prs: [pr(1)] }, ['Open pull request #1']],
-  ['many', { prs: [pr(1), pr(2)] }, ['Pull requests']],
-  ['legacy', { pr: pr(3) }, ['Open pull request #3']],
-  ['invalid legacy', { pr: { number: 4, url: 'https://example.com/pull/4' } }, []],
-]) test(`M12 PR ${name}`, async t => {
+for (const [name, session, number] of [
+  ['empty', { prs: [] }, undefined], ['one', { prs: [pr(1)] }, 1],
+  ['many first', { prs: [pr(1), pr(2)] }, 1], ['many second', { prs: [pr(1), pr(2)] }, 2],
+  ['legacy', { pr: pr(3) }, 3],
+  ['invalid legacy', { pr: { number: 4, url: 'https://example.com/pull/4' } }, undefined],
+]) test(`M12 PR ${name} opens its selected GitHub address`, async t => {
   const f = await menu(t, { session });
-  if (!labels.length) { absent(f.ui, 'Pull requests'); absent(f.ui, 'Open pull request #4'); return; }
-  await click(f.ui, labels[0]);
-  if (name === 'many') { visible(f.ui, '#1'); visible(f.ui, '#2'); await click(f.ui, 'Back'); visible(f.ui, 'Copy session ID'); }
-  else assert.ok(f.ui.texts().some(text => text.includes(`pull/${name === 'legacy' ? 3 : 1}`)), 'PR target is exposed');
+  f.replies.set('git.pullRequest', () => ({ ...pr(number), title: `Review ${number}`,
+    base: 'main', head: 'fix', author: null, checks: { state: 'none', passed: 0, failed: 0, pending: 0, runs: [] },
+    review: null, mergeable: 'clean', updatedAt: 100, createdAt: 90, additions: 1, deletions: 0, changedFiles: 1 }));
+  if (number === undefined) {
+    absent(f.ui, 'Pull requests');
+    assert.ok(!f.ui.texts().some(text => text.startsWith('Open pull request #')));
+    assert.deepEqual(f.ui.links, []); assert.equal(f.rpc('git.pullRequest').length, 0); return;
+  }
+  if (name.startsWith('many')) {
+    visible(f.ui, '2');
+    await click(f.ui, 'Pull requests'); visible(f.ui, '#1'); visible(f.ui, '#2');
+    await click(f.ui, 'Back'); visible(f.ui, 'Copy session ID');
+    await click(f.ui, 'Pull requests'); await click(f.ui, `#${number}`);
+  } else await click(f.ui, `Open pull request #${number}`);
+  assert.deepEqual(f.rpc('git.pullRequest').map(({ hostId, params }) => ({ hostId, params })),
+    [{ hostId: 'H', params: { url: pr(number).url } }]);
+  visible(f.ui, `Review ${number}`);
+  await click(f.ui, 'Open on GitHub');
+  assert.deepEqual(f.ui.links, [], 'Opening GitHub waits for link confirmation');
+  await click(f.ui, 'Open');
+  assert.deepEqual(f.ui.links, [pr(number).url]);
 });
 
 for (const status of ['running', 'awaiting_permission', 'ready', 'closed']) {
@@ -210,20 +355,29 @@ for (const [name, options, available] of [
 });
 
 test('M15 copy raw session ID and report copying', async t => {
-  const f = await menu(t);
+  const boundary = nativeBoundary();
+  const f = await menu(t, {}, boundary);
   await click(f.ui, 'Copy session ID');
-  assert.ok(f.ui.texts().some(text => text.includes('Copied')));
+  assert.deepEqual(boundary.clipboard, ['S']);
+  visible(f.ui, 'Copied the session ID');
   assert.equal(f.calls.length, 0, 'copying is local');
 });
 
-for (const [folder, directory] of [
-  ['/repo', 'cd /repo'], ['/my repo', "cd '/my repo'"], ["/sam's repo", "cd '/sam'\\''s repo'"],
-  ['C:\\my repo', 'pushd "C:\\my repo"'], ['\\\\server\\share', 'pushd \\\\server\\share'],
+for (const [folder, directory, acpSessionId, quotedId] of [
+  ['/repo', 'cd /repo', 'acp-1', 'acp-1'],
+  ['/my repo', "cd '/my repo'", 'acp-1', 'acp-1'],
+  ["/sam's repo", "cd '/sam'\\''s repo'", "acp's id", "'acp'\\''s id'"],
+  ['C:\\my repo', 'pushd "C:\\my repo"', 'acp-1', 'acp-1'],
+  ['C:/repo', 'pushd C:/repo', 'acp-1', 'acp-1'],
+  ['\\\\server\\share', 'pushd \\\\server\\share', 'acp-1', 'acp-1'],
+  ['\\\\server\\my share', 'pushd "\\\\server\\my share"', 'acp "id"', '"acp ""id"""'],
 ]) for (const agentId of ['claude-code', 'codex']) test(`M16 resume ${agentId} ${folder}`, async t => {
-  const f = await menu(t, { session: { agentId, folder, acpSessionId: 'acp-1' } });
+  const boundary = nativeBoundary();
+  const f = await menu(t, { session: { agentId, folder, projectPath: '/project-root', acpSessionId } }, boundary);
   await click(f.ui, 'Copy resume command');
-  assert.ok(f.ui.texts().some(text => text.includes('Copied')),
-    `clipboard device probe must read ${directory} && ${agentId === 'codex' ? 'codex resume' : 'claude --resume'} acp-1`);
+  assert.deepEqual(boundary.clipboard, [`${directory} && ${agentId === 'codex' ? 'codex resume' : 'claude --resume'} ${quotedId}`]);
+  visible(f.ui, 'Copied the resume command');
+  assert.equal(f.calls.length, 0);
 });
 for (const [agentId, acpSessionId] of [['codex~team', 'acp'], ['other', 'acp'], ['codex', undefined]]) {
   test(`M16 unavailable resume ${agentId} id=${acpSessionId}`, async t => {
@@ -232,17 +386,51 @@ for (const [agentId, acpSessionId] of [['codex~team', 'acp'], ['other', 'acp'], 
   });
 }
 
-for (const action of ['archive', 'undo', 'restore']) test(`M17 ${action} updates list and read-only detail`, async t => {
-  const f = await detail(t, { session: { archivedAt: action === 'restore' ? 100 : undefined } });
-  if (action === 'restore') {
-    assert.equal(f.ui.nodes().filter(node => node.type === 'TextArea').length, 0);
-    await click(f.ui, 'Restore');
-  } else {
-    await click(f.ui, 'Search repair'); await click(f.ui, 'Archive');
-    if (action === 'undo') await click(f.ui, 'Undo');
+for (const undo of [false, true]) test(`M17 archive returns to the list, undo=${undo}`, async t => {
+  const f = fixture(t, { entries: [agent('history', 'Earlier result')] });
+  f.store.closeSession();
+  const ui = await screen(t, 'Index', { store: f.store, viewportWidth: 390 });
+  await click(ui, 'Search repair'); visible(ui, 'Earlier result');
+  await click(ui, 'Search repair'); await click(ui, 'Archive');
+  assert.deepEqual(f.rpc('sessions.archive').map(({ hostId, params }) => ({ hostId, params })),
+    [{ hostId: 'H', params: { sessionId: 'S' } }]);
+  summaryEvent(f, rawSession({ archivedAt: 100 })); ui.refresh();
+  absent(ui, 'Search repair'); absent(ui, 'Earlier result');
+  assert.equal(f.store.activeSessionId, null);
+  visible(ui, 'Undo');
+  if (undo) {
+    await click(ui, 'Undo');
+    assert.deepEqual(f.rpc('sessions.unarchive').map(({ hostId, params }) => ({ hostId, params })),
+      [{ hostId: 'H', params: { sessionId: 'S' } }]);
+    summaryEvent(f, rawSession({ archivedAt: null })); ui.refresh();
+    visible(ui, 'Search repair'); await click(ui, 'Search repair');
+    visible(ui, 'Earlier result'); absent(ui, 'Restore');
+    assert.ok(ui.nodes().some(node => node.type === 'TextArea'), 'restored session accepts input');
+    assert.equal(f.rpc('sessions.retry').length, 0);
+    assert.equal(f.rpc('sessions.send').length, 0);
   }
-  assert.equal(f.calls.at(-1).params.sessionId, 'S');
-  assert.equal(f.calls.at(-1).method, action === 'archive' ? 'sessions.archive' : 'sessions.unarchive');
+});
+
+for (const signal of ['connected', 'offline']) test(`M17 archived detail Restore ${signal}`, async t => {
+  const f = await detail(t, { session: { archivedAt: 100 }, signal, entries: [agent('history', 'Earlier result')] });
+  f.receive(response(f.wire, f.wire.listSessions(), [rawSession({ archivedAt: 100 })]));
+  const list = await screen(t, 'HomeSessionsTab', { store: f.store });
+  visible(f.ui, 'Earlier result'); absent(list, 'Search repair');
+  assert.equal(f.ui.nodes().filter(node => node.type === 'TextArea').length, 0);
+  await click(f.ui, 'Restore');
+  if (signal === 'offline') {
+    assert.equal(f.rpc('sessions.unarchive').length, 0);
+    assert.equal(f.ui.nodes().filter(node => node.type === 'TextArea').length, 0);
+    absent(list, 'Search repair'); return;
+  }
+  assert.deepEqual(f.rpc('sessions.unarchive').map(({ hostId, params }) => ({ hostId, params })),
+    [{ hostId: 'H', params: { sessionId: 'S' } }]);
+  summaryEvent(f, rawSession({ archivedAt: null }));
+  f.patch(1, [{ op: 'session.update', changes: { archivedAt: null } }]);
+  f.ui.refresh(); list.refresh();
+  visible(list, 'Search repair'); visible(f.ui, 'Earlier result'); absent(f.ui, 'Restore');
+  assert.ok(f.ui.nodes().some(node => node.type === 'TextArea'), 'Restore makes the archived conversation writable');
+  assert.equal(f.store.activeSessionId, 'H/S');
 });
 
 for (const outcome of ['cancel', 'confirm', 'refused']) test(`M18 delete ${outcome}`, async t => {
@@ -318,17 +506,45 @@ for (const state of ['creating', 'setup', 'setup-failed']) test(`M23 initial mes
   visible(f.ui, 'Implement');
   if (state === 'creating') absent(f.ui, 'Show output'); else visible(f.ui, 'Show output');
 });
-for (const failure of [{ stage: 'copy', message: 'Copy refused', exitCode: null },
-  { stage: 'setup', message: 'Interrupted', exitCode: null }, { stage: 'setup', message: 'Setup failed', exitCode: 17 }]) {
-  for (const action of ['Show output', 'Retry', 'Skip and continue']) test(`M24 setup failure ${JSON.stringify(failure)} ${action}`, async t => {
-    const f = await detail(t, { session: { worktree: { path: '/wt', branch: 'kettu/fix', base: 'main', baseOid: 'abc123',
-      state: 'setup-failed', failure } }, entries: [human('first', 'Implement')] });
-    f.replies.set('worktrees.setupLog', () => ({ log: 'Setup output' }));
-    await click(f.ui, action);
-    const method = action === 'Retry' ? 'worktrees.retrySetup' : action === 'Skip and continue' ? 'worktrees.skipSetup' : 'worktrees.setupLog';
-    assert.deepEqual(f.rpc(method).map(call => [call.hostId, call.params]), [['H', { sessionId: 'S' }]]);
-    if (action === 'Show output') visible(f.ui, 'Setup output');
-  });
+for (const [failure, reason] of [
+  [{ stage: 'copy', message: 'Copy refused', exitCode: null }, 'Copying the local files failed.'],
+  [{ stage: 'setup', message: 'Interrupted', exitCode: null }, 'The setup command was stopped before it finished.'],
+  [{ stage: 'setup', message: 'Setup failed', exitCode: 17 }, 'The setup command exited with code 17.'],
+]) {
+  for (const action of ['Show output', 'Retry', 'Skip and continue']) for (const outcome of ['success', 'refused']) {
+    test(`M24 setup ${failure.stage} exit=${failure.exitCode} ${action} ${outcome}`, async t => {
+      const worktree = { path: '/wt', branch: 'kettu/fix', base: 'main', baseOid: 'abc123', state: 'setup-failed', failure };
+      const f = await detail(t, { session: { worktree }, entries: [human('first', 'Implement')] });
+      const method = action === 'Retry' ? 'worktrees.retrySetup' : action === 'Skip and continue' ? 'worktrees.skipSetup' : 'worktrees.setupLog';
+      f.replies.set(method, () => {
+        if (outcome === 'refused') throw new HostCallError('internal', 'Operation refused by host');
+        return action === 'Show output' ? { log: 'Setup output' } : null;
+      });
+      assert.ok(f.ui.texts().some(text => text.includes(reason)), `Failure explains ${reason}`);
+      assert.ok(f.ui.texts().some(text => text.includes(failure.message)), 'host failure detail is shown');
+      visible(f.ui, 'Implement');
+      assert.ok(f.ui.texts().some(text => text.includes('Your first message waits until the worktree is ready.')));
+      await click(f.ui, action);
+      assert.deepEqual(f.rpc(method).map(call => [call.hostId, call.params]), [['H', { sessionId: 'S' }]]);
+      if (outcome === 'refused') {
+        assert.ok(f.ui.texts().some(text => text.includes('Operation refused by host')), 'failed action has visible feedback');
+        if (action !== 'Show output') {
+          visible(f.ui, "Couldn't prepare the worktree"); visible(f.ui, 'Retry'); visible(f.ui, 'Skip and continue');
+          visible(f.ui, 'Implement');
+        }
+      } else if (action === 'Show output') visible(f.ui, 'Setup output');
+      else {
+        const next = { ...worktree, state: action === 'Retry' ? 'setup' : 'ready', failure: null };
+        f.patch(1, [{ op: 'session.update', changes: { worktree: next } }]);
+        summaryEvent(f, rawSession({ worktree: next })); f.ui.refresh();
+        absent(f.ui, "Couldn't prepare the worktree"); visible(f.ui, 'Implement');
+        if (action === 'Retry') visible(f.ui, 'Preparing the worktree…');
+        else absent(f.ui, 'Skip and continue');
+      }
+      assert.equal(f.rpc('sessions.send').length, 0, 'the host owns the already queued first message');
+      assert.equal(f.store.activeSessionId, 'H/S');
+    });
+  }
 }
 for (const state of ['missing', 'removed', 'gone']) test(`M25 worktree ${state} retains history and appropriate next action`, async t => {
   const f = await detail(t, { session: { worktree: { state } }, entries: [agent('history', 'Earlier result')] });
