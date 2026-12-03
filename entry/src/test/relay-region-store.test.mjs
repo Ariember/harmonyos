@@ -7,7 +7,7 @@ import * as kit from '../../../kettu_kit/src/main/ets/index.ts';
 const source = readFileSync(new URL('../main/ets/state/RelayRegionStore.ets', import.meta.url), 'utf8')
   .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
 const factory = new Function(...Object.keys(kit), 'http', 'fileIo', 'preferences', 'accountSession',
-  'AppStorage', 'Date', 'setTimeout', 'pinnedPing', 'systemDateTime',
+  'AppStorage', 'Date', 'setTimeout', 'pinnedPing', 'pinnedHttpGet', 'systemDateTime',
   stripTypeScriptTypes(source) + '\nreturn { store: relayRegions, relayRowsForDisplay };');
 const main = kit.RELAY_URL;
 const region = (id, overrides = {}) => ({
@@ -22,7 +22,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 
 function setup() {
   const f = {
-    now: 1_000_000, wall: 1_700_000_000_000, requests: [], pings: [], httpRequests: [], snapshots: [], files: new Map(), prefs: new Map(), lists: new Map(),
+    now: 1_000_000, wall: 1_700_000_000_000, requests: [], pings: [], pinnedGets: [], httpRequests: [], snapshots: [], files: new Map(), prefs: new Map(), lists: new Map(),
     account: { state: { status: 'signedOut' }, scoped: true, sessionGeneration: 1,
       get hasRelayToken() { return this.state.status === 'signedIn' && this.scoped; },
       async relayToken(refused = '') {
@@ -93,6 +93,10 @@ function setup() {
     { setOrCreate: (_key, snapshot) => f.snapshots.push(snapshot) }, { now: () => f.wall },
     callback => { f.timers.push(callback); return f.timers.length; },
     async (origin, pin) => { f.pings.push(origin); return f.pinPing ? f.pinPing(origin, pin) : 7; },
+    async (origin, path, pin, headers) => {
+      f.pinnedGets.push({ origin, path, pin, headers });
+      return f.pinGet ? f.pinGet(origin, path, pin, headers) : null;
+    },
     { TimeType: { STARTUP: 0 }, getUptime: type => { assert.equal(type, 0); return f.now; } });
   f.store = result.store;
   f.rows = result.relayRowsForDisplay;
@@ -247,15 +251,25 @@ test('a forwarded newer serial raises the persisted floor without replacing the 
   assert.equal(f.store.lastListSuccess, null);
 });
 
-test('manual pin choice and main alias lead relay.prefer using signed-list identifiers', async () => {
+test('manual pin choice leads relay.prefer while official:main never wastes a regional slot', async () => {
   const f = setup();
-  f.answer = f.signed(1, [region('primary', { origin: main }), region('pinned', { pin: 'fixture-pin' }), region('probe', { state: 'probe' })]);
+  f.answer = f.signed(1, [
+    region('primary', { origin: main }),
+    region('pinned', { origin: 'https://203.0.113.5:34945', pin: 'fixture-pin' }),
+    region('hk'),
+    region('sh'),
+    region('probe', { state: 'probe' }),
+  ]);
   await f.start();
   f.store.setPreference({ kind: 'official', id: 'pinned' });
   assert.equal(f.store.preferredRegions()[0], 'pinned');
+  // Selecting official:main must NOT insert 'main' or 'primary' into relay.prefer; keep both slots regional.
   f.store.setPreference({ kind: 'official', id: 'main' });
-  assert.equal(f.store.preferredRegions()[0], 'primary');
-  assert.equal(f.store.preferredRegions().includes('probe'), false);
+  const preferMain = f.store.preferredRegions();
+  assert.equal(preferMain.length, 2);
+  assert.equal(preferMain.includes('main'), false);
+  assert.equal(preferMain.includes('primary'), false);
+  assert.equal(preferMain.includes('probe'), false);
   assert.equal(f.store.regionOrigins()[0], main);
   assert.equal(f.store.regionOrigins().includes(region('probe').origin), false);
 });
@@ -493,22 +507,73 @@ test('rotating a pin during measurement schedules the replacement and discards t
 });
 
 const page = readFileSync(new URL('../main/ets/pages/ConnectionSettings.ets', import.meta.url), 'utf8');
-const methods = ['regionName', 'inUseOrigins', 'reachLabel', 'summaryOf', 'rowPreference', 'rowKey', 'hostKey', 'sortedOwnRows', 'nodeState', 'nodeStateLabel']
-  .map(name => {
-    const method = page.match(new RegExp(`  (?:private |static )${name}\\([\\s\\S]*?\\n  }`));
-    assert.ok(method, `ConnectionSettings.${name} exists`);
-    return method[0];
-  });
-const pageFactory = new Function('RELAY_URL', 'localizedRegionName', 'relayRegions', stripTypeScriptTypes(
-  `class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;');
-const PageLogic = pageFactory(main, kit.localizedRegionName, setup().store);
+const methods = [
+  'regionName',
+  'effectiveOfficialPreference',
+  'officialRegionRows',
+  'selectedOfficialSummary',
+  'inUseOrigins',
+  'reachLabel',
+  'summaryOf',
+  'rowPreference',
+  'rowKey',
+  'hostKey',
+  'nodeState',
+  'nodeStateLabel',
+].map(name => {
+  const method = page.match(new RegExp(`  (?:private |static )${name}\\([\\s\\S]*?\\n  }`));
+  assert.ok(method, `ConnectionSettings.${name} exists`);
+  return method[0];
+});
+const pageFactory = new Function(
+  'RELAY_URL',
+  'safeOfficialRegionName',
+  'sanitizeOfficialRegionLabel',
+  'resolveGlobalOfficialPreference',
+  'officialRegionsForPicker',
+  'officialPreferenceSummary',
+  'relayRegions',
+  stripTypeScriptTypes(`class PageLogic {\n${methods.join('\n')}\n}`) + '\nreturn PageLogic;',
+);
+const PageLogic = pageFactory(
+  main,
+  kit.safeOfficialRegionName,
+  kit.sanitizeOfficialRegionLabel,
+  kit.resolveGlobalOfficialPreference,
+  kit.officialRegionsForPicker,
+  kit.officialPreferenceSummary,
+  setup().store,
+);
 const strings = {
-  language: 'en', connStandby: 'Standing by', connInUse: 'In use', connStatusUnreachable: "Can't reach",
-  connMainRelay: 'Main relay', connLan: 'LAN', connReconnecting: 'Reconnecting', connectionOffline: 'Offline',
-  youRelay: 'Relay', youNeedsAccount: 'Needs account', youOff: 'Off', connStatusConnected: 'Connected', connStatusStandby: 'Not in use',
+  language: 'en',
+  connStandby: 'Standing by',
+  connInUse: 'In use',
+  connStatusUnreachable: "Can't reach",
+  connMainRelay: 'Main relay',
+  connAutomatic: 'Automatic',
+  connLan: 'LAN',
+  connReconnecting: 'Reconnecting',
+  connectionOffline: 'Offline',
+  connPausedLanOnly: 'LAN only (official off)',
+  hostsRouteOfficialBadge: 'Official relay',
+  hostsRouteOfficialRegionBadge: 'Official · %s',
+  hostsRouteOwnBadge: 'Own relay',
+  youRelay: 'Relay',
+  youNeedsAccount: 'Needs account',
+  youOff: 'Off',
+  connStatusConnected: 'Connected',
+  connStatusStandby: 'Not in use',
 };
 function pageLogic(regionStore = setup().store) {
-  const Logic = pageFactory(main, kit.localizedRegionName, regionStore);
+  const Logic = pageFactory(
+    main,
+    kit.safeOfficialRegionName,
+    kit.sanitizeOfficialRegionLabel,
+    kit.resolveGlobalOfficialPreference,
+    kit.officialRegionsForPicker,
+    kit.officialPreferenceSummary,
+    regionStore,
+  );
   const view = new Logic();
   view.strings = { ...strings };
   view.store = { hosts: [] };
@@ -554,19 +619,39 @@ test('host row identity changes for reconnect state, origin and localized region
   assert.match(page, /\(host: HostSummary\) => this\.hostKey\(host\)/);
 });
 
-test('main alias, own row selection and signed-out own summary match the visible routes', () => {
+test('pure-official region picker excludes own relays, never leaks hostnames/IPs, and keeps isolation note when off', () => {
   const view = pageLogic();
   const primary = region('primary', { origin: main });
+  const hk = { ...region('hk', { name: 'Hong Kong', names: { 'zh-CN': '香港' } }), state: 'active', rtt: 18, measured: true };
+  const own = { ...region('own', { origin: 'https://relay.corp.internal:7443', name: 'relay.corp.internal' }), state: 'own', rtt: 5, measured: true };
   assert.equal(view.rowPreference(primary), 'official:main');
   assert.equal(view.regionName(primary), 'Main relay');
-  const own = { ...region('own'), state: 'own' };
-  assert.equal(view.rowPreference(own), `own:${own.origin}`);
+  assert.equal(view.regionName({ ...region('ip', { origin: 'https://47.77.214.74:34945', name: '47.77.214.74:34945' }), state: 'active' }), 'Official relay');
+
+  // Picker rows NEVER contain own relays, and legacy own preference displays as Automatic.
+  view.regions.rows = [hk, own];
   view.regions.ownRows = [own];
+  view.regions.preference = `own:${own.origin}`;
+  assert.equal(view.effectiveOfficialPreference(), 'auto');
+  assert.equal(view.selectedOfficialSummary(), 'Automatic');
+  assert.deepEqual(view.officialRegionRows().map(r => r.id), ['hk']);
+
+  // Signed-out own summary remains connected/standby while official-off shows Off on the official row.
   assert.equal(PageLogic.summaryOf({ status: 'signedOut' }, view.regions,
     [{ connection: 'relay', relayOrigin: own.origin }], strings), 'Connected');
   assert.equal(PageLogic.summaryOf({ status: 'signedOut' }, view.regions, [], strings), 'Not in use');
   assert.equal(PageLogic.summaryOf({ status: 'signedOut' }, { ...view.regions, ownRows: [] },
     [{ id: 'host', connection: 'offline', signal: 'unreachable' }], strings), 'Needs account');
+  view.regions.relayOn = false;
+  assert.equal(view.selectedOfficialSummary(), 'Off');
+
+  // UI invariants: pure-official modal, inline isolation note when OFF, TurnDots instead of LoadingProgress.
+  assert.doesNotMatch(page, /LoadingProgress/, 'ConnectionSettings must use TurnDots instead of LoadingProgress');
+  assert.match(page, /TurnDots\(/);
+  assert.match(page, /connOfficialOffIsolationNote/);
+  assert.match(page, /OfficialRegionPickerSheet/);
+  assert.match(page, /ForEach\(this\.officialRegionRows\(\)/);
+  assert.doesNotMatch(page, /sortedOwnRows/, 'Global official picker must never mix own relays');
 });
 
 test('host association uses the protocol id once and reads the latest registration after lookup', async () => {
@@ -608,40 +693,33 @@ test('a failed host id lookup retries on a later read without publishing a false
   assert.equal(f.store.hostRelayStatus('invalid-host-id'), null);
 });
 
-test('own reachability follows host failure and recovery independently of ping success', async () => {
+test('own reachability follows host failure and recovery via summaryOf and reachLabel while picker excludes own rows', async () => {
   const f = setup();
   const { host, relay } = await relayHost(3, { own: { url: 'https://own.example' } });
   await f.store.registerOwnRelays([relay]);
   const view = pageLogic(f.store);
   view.regions = f.snapshot();
   const row = view.regions.ownRows[0];
-  const pingFailed = { ...row, measured: true, rtt: null };
-  assert.equal(view.nodeStateLabel(pingFailed), 'Standing by');
+  // Pure-official picker excludes own rows completely.
+  assert.equal(view.officialRegionRows().some(r => r.origin === row.origin), false);
   view.store.hosts = [{ ...host, signal: 'unreachable' }];
-  const pendingKey = view.rowKey(row);
   await f.identify([host]);
   view.regions = f.snapshot();
-  assert.equal(view.nodeStateLabel(row), "Can't reach");
-  assert.equal(view.nodeStateLabel(pingFailed), "Can't reach");
-  assert.notEqual(view.rowKey(row), pendingKey);
   assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), "Can't reach");
-  const failedKey = view.rowKey(row);
   for (const signal of ['offline', 'connecting', 'reconnecting']) {
     view.store.hosts = [{ ...host, signal }];
-    assert.equal(view.nodeStateLabel(row), `Standing by · ${row.rtt} ms`);
-    assert.notEqual(view.rowKey(row), failedKey);
+    assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), 'Not in use');
   }
   view.store.hosts = [{ ...host, connection: 'direct', signal: 'connected' }];
-  assert.equal(view.nodeStateLabel(pingFailed), 'Standing by');
+  assert.equal(view.reachLabel(view.store.hosts[0]), 'LAN');
   view.store.hosts = [{ ...host, connection: 'relay', signal: 'connected', relayOrigin: row.origin }];
-  assert.equal(view.nodeStateLabel(pingFailed), 'In use');
-  assert.equal(view.nodeStateLabel(row), `In use · ${row.rtt} ms`);
+  assert.equal(view.reachLabel(view.store.hosts[0]), 'Own relay');
+  assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), 'Connected');
   view.store.hosts = [{ ...host, signal: 'unreachable', relayOrigin: row.origin }];
-  assert.equal(view.nodeStateLabel(row), "Can't reach");
-  assert.match(page, /backgroundColor\(this\.nodeState\(row\) === 'inUse'[\s\S]*?this\.nodeState\(row\) === 'unreachable'/);
+  assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), "Can't reach");
 });
 
-test('own rows aggregate shared hosts, prioritize in-use and sort by state then origin', async () => {
+test('global official picker excludes all own rows while summaryOf aggregates shared own hosts accurately', async () => {
   const f = setup();
   const shared = { url: 'https://z-shared.example' };
   const entries = await Promise.all([
@@ -654,20 +732,18 @@ test('own rows aggregate shared hosts, prioritize in-use and sort by state then 
   await f.identify(entries.map(entry => entry.host));
   const view = pageLogic(f.store);
   view.regions = f.snapshot();
-  const sharedRow = view.regions.ownRows.find(row => row.origin === shared.url);
   view.store.hosts = entries.map(entry => ({ ...entry.host, signal: 'unreachable' }));
   view.store.hosts[1] = { ...entries[1].host, connection: 'relay', signal: 'connected', relayOrigin: shared.url };
   view.store.hosts[3] = { ...entries[3].host, connection: 'direct', signal: 'connected' };
-  const original = view.regions.ownRows.slice();
-  assert.equal(view.nodeState(sharedRow), 'inUse');
-  assert.deepEqual(view.sortedOwnRows(original).map(row => row.origin),
-    [shared.url, 'https://a-failed.example', 'https://b-failed.example', 'https://a-idle.example']);
-  assert.deepEqual(original, view.regions.ownRows);
+  // Zero own relays ever enter officialRegionRows.
+  assert.equal(view.officialRegionRows().some(row => row.state === 'own'), false);
   assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), 'Connected');
   view.store.hosts[1] = { ...entries[1].host, connection: 'direct', signal: 'connected' };
-  assert.equal(view.nodeState(sharedRow), 'unreachable');
-  view.store.hosts[0] = { ...entries[0].host, signal: 'offline' };
-  assert.equal(view.nodeState(sharedRow), 'standby');
+  assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), "Can't reach");
+  for (let i = 0; i < view.store.hosts.length; i++) {
+    view.store.hosts[i] = { ...entries[i].host, signal: 'offline' };
+  }
+  assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), 'Not in use');
 });
 
 test('summary associates failures with each host and respects official relay availability', async () => {
@@ -684,8 +760,6 @@ test('summary associates failures with each host and respects official relay ava
   assert.equal(summary('signedOut', true, unrelatedFailure), 'Not in use');
   assert.equal(summary('signedIn', false, unrelatedFailure), 'Not in use');
   assert.equal(summary('signedIn', true, unrelatedFailure), "Can't reach");
-  view.store.hosts = unrelatedFailure;
-  assert.equal(view.nodeState(view.regions.ownRows[0]), 'standby');
   const ownFailure = [{ ...own.host, signal: 'unreachable' }, official.host];
   for (const status of ['signedOut', 'signedIn']) {
     for (const relayOn of [false, true]) {
@@ -695,7 +769,7 @@ test('summary associates failures with each host and respects official relay ava
   assert.equal(summary('signedIn', true, [{ ...own.host, connection: 'direct', signal: 'connected' }]), 'Not in use');
 });
 
-test('pushed own endpoints and removal update the failing host association', async () => {
+test('pushed own endpoints and removal update hostRelayStatus, ownRows, and summaryOf', async () => {
   const f = setup();
   const { host, relay } = await relayHost(11, { own: { url: 'https://registered.example' } });
   await f.store.registerOwnRelays([relay]);
@@ -706,14 +780,16 @@ test('pushed own endpoints and removal update the failing host association', asy
   await f.store.adoptHostOwn(relay.id, { type: 'relay.own', own });
   view.regions = f.snapshot();
   assert.deepEqual(view.regions.ownRows.map(row => row.origin), [own.url]);
-  assert.equal(view.nodeState(view.regions.ownRows[0]), 'unreachable');
+  assert.equal(f.store.hostRelayStatus(host.id).ownOrigin, own.url);
+  assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), "Can't reach");
   await f.store.adoptHostOwn(relay.id, { type: 'relay.own', own: { url: 'https://replacement.example', rtt: 2 } });
   view.regions = f.snapshot();
   assert.deepEqual(view.regions.ownRows.map(row => row.origin), ['https://replacement.example']);
-  assert.equal(view.nodeState(view.regions.ownRows[0]), 'unreachable');
+  assert.equal(f.store.hostRelayStatus(host.id).ownOrigin, 'https://replacement.example');
   await f.store.adoptHostOwn(relay.id, { type: 'relay.own', own: null });
   view.regions = f.snapshot();
   assert.deepEqual(view.regions.ownRows, []);
+  assert.equal(f.store.hostRelayStatus(host.id).ownOrigin, null);
   assert.equal(view.constructor.summaryOf({ status: 'signedOut' }, view.regions, view.store.hosts, strings), 'Needs account');
   assert.equal(relay.own.url, 'https://registered.example');
 });
@@ -997,4 +1073,133 @@ test('dialed unreachable triggers a region list refresh and accountChanged immed
   await turn();
   await turn();
   assert.equal(f.listRequests().length, before + 1);
+});
+
+test('matchesPreference guards hostname prefix matching against IP hosts and untrusted domains', async () => {
+  const f = setup();
+  await f.start();
+  const relay = { id: 'host', urls: [main] };
+  f.store.setPreference({ kind: 'official', id: '203' });
+  assert.equal(f.store.matchesPreference('https://203.0.113.50:34945', relay), false);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(f.store.matchesPreference('https://hk.evil.example', relay), false);
+  assert.equal(f.store.matchesPreference('https://hk.relay.kettu.sh', relay), true);
+  f.store.setPreference({ kind: 'official', id: 'relay' });
+  assert.equal(f.store.matchesPreference(main, relay), false);
+});
+
+test('preferredRelayOriginForHost scopes global preference per host and honors per-host routePreference', async () => {
+  const f = setup();
+  await f.start();
+  const relayA = { id: 'host-a', urls: [main] };
+  const relayB = { id: 'host-b', urls: [main], own: { url: 'https://b-own.example' } };
+  const relayOwnOnly = { id: 'host-c', urls: ['https://c-own.example'] };
+  await f.store.registerOwnRelays([relayA, relayB, relayOwnOnly]);
+  await f.store.adoptHostRegions('host-a', f.message(f.answer, [{ id: 'hk', rtt: 15 }, { id: 'primary', rtt: 60 }]));
+
+  // Auto returns null for all hosts.
+  assert.equal(f.store.preferredRelayOriginForHost('host-a', relayA), null);
+  assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB), null);
+
+  // Computer B's own relay matches B, NOT A (so A never freezes!).
+  f.store.setPreference({ kind: 'own', origin: 'https://b-own.example' });
+  assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB), 'https://b-own.example');
+  assert.equal(f.store.preferredRelayOriginForHost('host-a', relayA), null);
+
+  // Official region 'sh' not in host-a's legs returns null for host-a, while 'hk' matches host-a and not own-only host-c.
+  f.store.setPreference({ kind: 'official', id: 'sh' });
+  assert.equal(f.store.preferredRelayOriginForHost('host-a', relayA), null);
+  f.store.setPreference({ kind: 'official', id: 'hk' });
+  assert.equal(f.store.preferredRelayOriginForHost('host-a', relayA), region('hk').origin);
+  assert.equal(f.store.preferredRelayOriginForHost('host-c', relayOwnOnly), null);
+
+  // Per-host routePreference overrides global preference cleanly.
+  assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB, 'own'), 'https://b-own.example');
+  f.store.setPreference({ kind: 'own', origin: 'https://b-own.example' });
+  assert.equal(f.store.preferredRelayOriginForHost('host-b', relayB, 'official'), null);
+});
+
+test('cold-start QR pairing resolveTargets races top 3 fastest active official regions including pinned IPs alongside relay.urls and own', async () => {
+  const f = setup();
+  const cn1 = region('cn-1', { origin: 'https://203.0.113.10:34945', pin: 'pin-cn1' });
+  const hk1 = region('hk-1');
+  const sg1 = region('sg-1');
+  const us1 = region('us-1');
+  const primary = region('primary', { origin: main });
+  f.answer = f.signed(1, [primary, us1, sg1, hk1, cn1]);
+  const rttByOrigin = { [cn1.origin]: 12, [hk1.origin]: 25, [sg1.origin]: 40, [us1.origin]: 180, [main]: 210 };
+  f.pinPing = async origin => rttByOrigin[origin] ?? 999;
+  const baseRespond = f.respond;
+  f.respond = async (url, opts) => {
+    if (url.endsWith('/v1/ping')) {
+      const origin = url.slice(0, -'/v1/ping'.length);
+      f.pings.push(url);
+      f.now += rttByOrigin[origin] ?? 999;
+      return { responseCode: 200 };
+    }
+    return baseRespond(url, opts);
+  };
+  await f.start();
+  const own = { url: 'https://own.example:7443', pin: 'own-pin' };
+  const targets = f.store.resolveTargets({ id: 'new-pair-host', urls: [main], own }, { includeOfficial: true });
+  const origins = targets.map(t => t.origin);
+  // Top 3 fastest active regions (cn-1, hk-1, sg-1) are raced before slower main, and own has sendsToken: false.
+  assert.deepEqual(origins.slice(0, 3), [cn1.origin, hk1.origin, sg1.origin]);
+  assert.equal(origins.includes(us1.origin), false);
+  assert.equal(origins.includes(main), true);
+  assert.equal(origins.includes(own.url), true);
+  assert.deepEqual(targets[0], { origin: cn1.origin, pin: 'pin-cn1', sendsToken: true });
+  assert.deepEqual(targets.find(t => t.origin === own.url), { origin: own.url, pin: 'own-pin', sendsToken: false });
+});
+
+test('/v1/regions refresh falls back to cached active regional mirrors (including SPKI-pinned nodes) and verifies signatures', async () => {
+  const f = setup();
+  const cnPin = 'fixture-cn-pin';
+  const cn = region('cn-1', { origin: 'https://47.77.214.74:34945', pin: cnPin });
+  const hk = region('hk-1');
+  const initial = f.signed(1, [cn, hk, region('primary', { origin: main })]);
+  f.files.set('/cache/relay-regions.json', kit.serializeRegionCache({
+    version: 1, signed: initial, serial: 1, etag: '"v1"',
+  }));
+  const updated = f.signed(2, [cn, hk, region('sg-1'), region('primary', { origin: main })]);
+  const forged = { key: 'test', payload: 'unverified-forged', signature: 'AA' };
+  // Main relay /v1 and /v1/regions are completely blocked; cn-1 returns forged, hk-1 returns valid serial 2.
+  f.respond = async url => {
+    if (url.startsWith(main)) {
+      throw new Error('main blocked');
+    }
+    if (url === hk.origin + '/v1/regions') {
+      return { responseCode: 200, result: JSON.stringify(updated) };
+    }
+    return { responseCode: 200 };
+  };
+  f.pinGet = async (origin, path, pin) => {
+    if (origin === cn.origin && path === '/v1/regions' && pin === cnPin) {
+      return { status: 200, body: JSON.stringify(forged), headers: {} };
+    }
+    return null;
+  };
+  await f.initialize();
+  f.account.state.status = 'signedIn';
+  await f.store.refreshList();
+  assert.equal(f.pinnedGets.length, 1);
+  assert.equal(f.pinnedGets[0].origin, cn.origin);
+  assert.equal(f.pinnedGets[0].pin, cnPin);
+  assert.equal(f.store.signedList().payload, updated.payload);
+  assert.equal(f.snapshot().rows.some(r => r.id === 'sg-1'), true);
+
+  // Also test pinned mirror directly delivering verified serial 3 when main and domain mirror fail.
+  const serial3 = f.signed(3, [cn, region('bj-1', { origin: 'https://47.77.214.75:34945', pin: 'pin-bj' })]);
+  f.respond = async () => { throw new Error('all domain relays blocked'); };
+  f.pinGet = async (origin, path, pin) => origin === cn.origin && path === '/v1/regions' && pin === cnPin
+    ? { status: 200, body: JSON.stringify(serial3), headers: {} }
+    : null;
+  await f.store.refreshList();
+  assert.equal(f.store.signedList().payload, serial3.payload);
+  // Measured fast pinned regional nodes come before blocked/unmeasured main in discoveryEndpoints().
+  assert.deepEqual(f.store.discoveryEndpoints().map(e => [e.url, e.pin]), [
+    [cn.origin, cnPin],
+    ['https://47.77.214.75:34945', 'pin-bj'],
+    [main, undefined],
+  ]);
 });

@@ -19,16 +19,25 @@ function gate() {
 function discoveryFixture() {
   const storage = new Map();
   const requests = [];
+  const pinnedRequests = [];
   const account = {
     state: { status: 'signedIn', reading: { account: { id: 'account-one' } } },
     sessionGeneration: 1,
     async clients() { return []; },
+    async relayToken() { return null; },
   };
   const regions = {
     relayOn: true,
+    supportsRelayTokens: null,
+    discoveryEndpoints: () => [{ url: kit.RELAY_URL }],
+    officialPinOf: () => null,
     async mainCredential() { return 'fixture-main-credential'; },
   };
-  const f = { account, regions, requests, respond: async () => ({ responseCode: 200, result: '{"hosts":[]}' }) };
+  const f = {
+    account, regions, requests, pinnedRequests,
+    respond: async () => ({ responseCode: 200, result: '{"hosts":[]}' }),
+    pinnedRespond: async () => null,
+  };
   const http = {
     RequestMethod: { GET: 'GET' }, HttpDataType: { STRING: 'STRING' },
     createHttp: () => ({
@@ -36,9 +45,13 @@ function discoveryFixture() {
       destroy() {},
     }),
   };
-  const factory = new Function(...Object.keys(kit), 'http', 'accountSession', 'relayRegions', 'AppStorage',
+  const pinnedHttpGet = async (origin, path, pin, headers, timeoutMs) => {
+    pinnedRequests.push({ origin, path, pin, headers, timeoutMs });
+    return f.pinnedRespond(origin, path, pin, headers, timeoutMs);
+  };
+  const factory = new Function(...Object.keys(kit), 'pinnedHttpGet', 'http', 'accountSession', 'relayRegions', 'AppStorage',
     source('state/AccountComputers.ets') + '\nreturn { refreshAccountComputers, fetchHosts, ACCOUNT_COMPUTERS_KEY };');
-  const loaded = factory(...Object.values(kit), http, account, regions, {
+  const loaded = factory(...Object.values(kit), pinnedHttpGet, http, account, regions, {
     get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value),
   });
   return Object.assign(f, {
@@ -245,6 +258,7 @@ function storeFixture() {
     resolveEndpoints: () => [kit.RELAY_URL],
     resolveTargets: () => [{ origin: kit.RELAY_URL, pin: null, sendsToken: true }],
     officialPinOf: () => null,
+    setHostRoutePreference() {},
     regionName: origin => origin === 'https://hk.relay.kettu.sh' ? 'Hong Kong' : null,
     signedList: () => ({ key: 'fixture', payload: 'fixture', signature: 'fixture' }),
     preferredRegions: () => ['main'],
@@ -269,8 +283,9 @@ function storeFixture() {
     async confirm() { this.onStep({ kind: 'compare', code: '123456', matched: true }); }
   }
   class LiveHost {
-    constructor(options, callbacks) { Object.assign(this, { options, callbacks, controls: [] }); links.push(this); }
+    constructor(options, callbacks) { Object.assign(this, { options, callbacks, controls: [], relayUpdates: [], routePrefs: [], retries: 0 }); links.push(this); }
     static async savePairedHost(host, privateKey) { saved.push(host); if (f.save) await f.save(); }
+    static async updatePairedHost(host) { saved.push({ updated: host }); }
     static async loadPairedHosts() { return []; }
     static async forgetHost() {}
     setForeground() {}
@@ -279,6 +294,9 @@ function storeFixture() {
     relayChanged() {}
     relayRegionsChanged() { this.regionChanges = (this.regionChanges ?? 0) + 1; }
     relayDrained(origin) { this.drained = (this.drained ?? []).concat(origin); }
+    setRelayPreference(pref) { this.routePrefs.push(pref); }
+    updateHostRelay(relay, lastRelay) { this.relayUpdates.push({ relay, lastRelay }); }
+    retry() { this.retries++; }
     disconnect() {}
     async sendControl(raw) { this.controls.push(JSON.parse(raw)); }
   }
@@ -287,7 +305,10 @@ function storeFixture() {
     i18n: { System: { getSystemLanguage: () => 'en' } },
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
     deviceKey: () => f.key(), deviceInfo: { marketName: 'Test', osFullName: 'HarmonyOS' },
-    refreshAccountComputers: async known => { notices.push(['discovery', known]); } };
+    refreshAccountComputers: async known => {
+      notices.push(['discovery', known]);
+      return f.discoveredHosts ? f.discoveredHosts(known) : null;
+    } };
   const Store = new Function(...Object.keys(deps), source('state/AppStore.ets') + '\nreturn AppStore;')(...Object.values(deps));
   f.store = new Store();
   return f;
@@ -541,4 +562,216 @@ test('accountChanged wakes relayRegions, empty relay.prefer is suppressed, and r
   ownGate.resolve();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(link.regionChanges, 1);
+});
+
+test('account discovery queries active verified regional IP nodes with SPKI pin, deduplicates by relayId, and survives blocked main', async () => {
+  const f = discoveryFixture();
+  const cnOrigin = 'https://47.77.214.74:34945';
+  const cnPin = kit.encodeBase64Url(new Uint8Array(32).fill(7));
+  const hkOrigin = 'https://hk.relay.kettu.sh';
+  const pubKey = kit.encodeBase64Url(new Uint8Array(32).fill(2));
+  const rowJson = JSON.stringify({
+    hosts: [{ id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', key: pubKey, name: 'Studio', platform: 'darwin' }],
+  });
+
+  f.account.relayToken = async () => ({ token: 'scoped-discovery-token' });
+  f.regions.supportsRelayTokens = true;
+  f.regions.discoveryEndpoints = () => [{ url: cnOrigin, pin: cnPin }, { url: hkOrigin }, { url: kit.RELAY_URL }];
+  f.regions.officialPinOf = origin => origin === cnOrigin ? cnPin : null;
+  f.respond = async url => {
+    if (url.startsWith(kit.RELAY_URL)) throw new Error('main relay blocked');
+    if (url === hkOrigin + '/v1/hosts') return { responseCode: 200, result: rowJson };
+    return { responseCode: 503, result: '' };
+  };
+  f.pinnedRespond = async (origin, path, pin, headers) => {
+    assert.equal(origin, cnOrigin);
+    assert.equal(path, '/v1/hosts');
+    assert.equal(pin, cnPin);
+    assert.equal(headers.Authorization, 'Bearer scoped-discovery-token');
+    return { status: 200, body: rowJson, headers: {} };
+  };
+
+  const listed = await f.refresh([]);
+  assert.equal(f.state().status, 'ready');
+  assert.equal(listed.length, 1);
+  assert.deepEqual(listed[0].relays, [cnOrigin, hkOrigin]);
+  assert.deepEqual(listed[0].relayEndpoints, [{ url: cnOrigin, pin: cnPin }, { url: hkOrigin }]);
+  assert.equal(f.pinnedRequests.length, 1);
+
+  // Untrusted origin or mismatched pin is rejected even when allowRegional = true.
+  assert.equal(await f.fetchHosts('https://evil.example', 'scoped-discovery-token', true), null);
+  assert.equal(await f.fetchHosts(cnOrigin, 'scoped-discovery-token', true, kit.encodeBase64Url(new Uint8Array(32).fill(9))), null);
+});
+
+test('same-account offline relay auto-heal updates offline host relay metadata, reconnects, and skips online or rejected hosts', async () => {
+  const f = storeFixture();
+  const offlineKey = kit.encodeBase64Url(new Uint8Array(32).fill(11));
+  const onlineKey = kit.encodeBase64Url(new Uint8Array(32).fill(12));
+  const rejectedKey = kit.encodeBase64Url(new Uint8Array(32).fill(13));
+  const cnOrigin = 'https://47.77.214.74:34945';
+
+  const offlineHost = { id: offlineKey, hostKey: offlineKey, name: 'OfflineMac', platform: 'darwin', version: '1', route: 'direct', addresses: [] };
+  const onlineHost = { id: onlineKey, hostKey: onlineKey, name: 'OnlineMac', platform: 'darwin', version: '1', route: 'relay', addresses: [],
+    relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL] } };
+  const rejectedHost = { id: rejectedKey, hostKey: rejectedKey, name: 'OtherAcct', platform: 'linux', version: '1', route: 'direct', addresses: [] };
+
+  const offlineLink = f.store.newLink(offlineKey);
+  const onlineLink = f.store.newLink(onlineKey);
+  const rejectedLink = f.store.newLink(rejectedKey);
+  f.store.connections.set(offlineKey, offlineLink);
+  f.store.connections.set(onlineKey, onlineLink);
+  f.store.connections.set(rejectedKey, rejectedLink);
+  f.store.savedHosts.set(offlineKey, offlineHost);
+  f.store.savedHosts.set(onlineKey, onlineHost);
+  f.store.savedHosts.set(rejectedKey, rejectedHost);
+  f.store.showHost(offlineHost, 'unreachable');
+  f.store.showHost(onlineHost, 'connected');
+  f.store.showHost(rejectedHost, 'unreachable', 'other_account');
+
+  f.discoveredHosts = () => [
+    { relayId: 'bbbbbbbbbbbbbbbbbbbbbbbbbb', publicKey: offlineKey, name: 'OfflineMac', platform: 'darwin', relays: [cnOrigin, kit.RELAY_URL] },
+    { relayId: 'cccccccccccccccccccccccccc', publicKey: onlineKey, name: 'OnlineMac', platform: 'darwin', relays: [cnOrigin] },
+    { relayId: 'dddddddddddddddddddddddddd', publicKey: rejectedKey, name: 'OtherAcct', platform: 'linux', relays: [kit.RELAY_URL] },
+  ];
+
+  await f.store.refreshDevices();
+
+  // Offline host healed, persisted, and triggered relay update + reconnect!
+  assert.equal(f.store.savedHosts.get(offlineKey).relay.id, 'bbbbbbbbbbbbbbbbbbbbbbbbbb');
+  assert.equal(f.store.savedHosts.get(offlineKey).lastRelay, cnOrigin);
+  assert.equal(offlineLink.relayUpdates.length, 1);
+  assert.equal(offlineLink.relayUpdates[0].lastRelay, cnOrigin);
+  assert.equal(f.saved.some(entry => entry.updated?.id === offlineKey), true);
+
+  // Already-online host and other_account host were NOT touched.
+  assert.equal(onlineLink.relayUpdates.length, 0);
+  assert.equal(f.store.savedHosts.get(onlineKey).relay.id, 'aaaaaaaaaaaaaaaaaaaaaaaaaa');
+  assert.equal(rejectedLink.relayUpdates.length, 0);
+  assert.equal(f.store.savedHosts.get(rejectedKey).relay, undefined);
+
+  // Per-host route preference updates summary, persists, and notifies link.
+  f.store.setHostRelayPreference(offlineKey, 'own');
+  assert.equal(f.store.savedHosts.get(offlineKey).relayPreference, 'own');
+  assert.equal(f.store.hosts.find(h => h.id === offlineKey).relayPreference, 'own');
+  assert.deepEqual(offlineLink.routePrefs, ['own']);
+  f.store.setHostRelayPreference(offlineKey, 'official');
+  assert.equal(f.store.hosts.find(h => h.id === offlineKey).relayPreference, 'official');
+  assert.deepEqual(offlineLink.routePrefs, ['own', 'official']);
+  f.store.setHostRelayPreference(offlineKey, 'auto');
+  assert.equal(f.store.savedHosts.get(offlineKey).relayPreference, undefined);
+  assert.equal(f.store.hosts.find(h => h.id === offlineKey).relayPreference, 'auto');
+  assert.deepEqual(offlineLink.routePrefs, ['own', 'official', 'auto']);
+});
+
+test('Phase 2 connection & remote-access ArkUI pages uphold D2-D4, TurnDots, and zero-leak contracts', () => {
+  const hostsView = read('pages/HostsView.ets');
+  assert.doesNotMatch(hostsView, /LoadingProgress/);
+  assert.match(hostsView, /RouteSegmentButton\(/, 'Dual-relay host detail must expose 3-way route segmented control');
+  assert.match(hostsView, /setHostRelayPreference\(hostId, pref\)/);
+  assert.match(hostsView, /RemoteAccessPage\(/, 'HostsView must navigate to RemoteAccessPage');
+  assert.match(hostsView, /hostOneWayNote/, 'Host detail must state D4 one-way pairing');
+  assert.match(hostsView, /reopenPairingRequestSheet\(\)/, 'HostsView top banner must reopen collapsed approval requests');
+  assert.doesNotMatch(hostsView, /reversePair|pairBack/i, 'D4 strictly forbids reverse-pair shortcuts');
+
+  const remotePage = read('pages/RemoteAccessPage.ets');
+  assert.doesNotMatch(remotePage, /LoadingProgress/, 'RemoteAccessPage must use TurnDots, never LoadingProgress');
+  assert.match(remotePage, /TurnDots\(/);
+  assert.match(remotePage, /evaluateRelayDisableWarning\(/, 'RemoteAccessPage must run D3 offline-device disable checks');
+  assert.match(remotePage, /RelayDisableWarningDialog\(/);
+  assert.match(remotePage, /RevokeConfirmDialog\(/);
+  assert.match(remotePage, /measureHostRemoteRelays\(/);
+
+  const acctSection = read('components/AccountComputersSection.ets');
+  assert.doesNotMatch(acctSection, /LoadingProgress/);
+  assert.match(acctSection, /TurnDots\(/);
+  assert.match(acctSection, /acctRefresh/);
+
+  const pairingSheet = read('pages/PairingSheet.ets');
+  assert.doesNotMatch(pairingSheet, /LoadingProgress/);
+  assert.match(pairingSheet, /TurnDots\(/);
+  assert.doesNotMatch(pairingSheet, /reversePair|pairBack/i);
+});
+
+test('AppStore loads remote access status/settings, receives remote.changed push events, and revokes devices', async () => {
+  const f = storeFixture();
+  const hostId = 'host-ra';
+  const host = {
+    id: hostId,
+    hostKey: hostId,
+    name: 'Mac Studio',
+    platform: 'darwin',
+    version: '0.1.47',
+    route: 'relay',
+    addresses: ['192.168.1.20'],
+    relay: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaa', urls: [kit.RELAY_URL], own: { url: 'https://own.corp:7443', pin: 'pin-1' } },
+  };
+  f.store.savedHosts.set(hostId, host);
+  f.store.showHost(host, 'connected');
+  f.store.hostDeviceIds.set(hostId, 'dev-harmony');
+
+  const calls = [];
+  f.store.clients.set(hostId, {
+    wire: {
+      request(method, params) { return { id: calls.length + 1, method, params }; },
+    },
+    async call(req) {
+      calls.push({ method: req.method, params: req.params });
+      if (req.method === 'remote.status') {
+        return {
+          result: {
+            state: 'running',
+            hostName: 'Mac Studio',
+            online: ['dev-harmony'],
+            devices: [
+              { id: 'dev-harmony', name: 'Mate 70', platform: 'HarmonyOS', kind: 'harmonyos' },
+              { id: 'dev-ipad', name: 'Work iPad', platform: 'iOS', kind: 'ios' },
+            ],
+            relay: {
+              state: 'connected',
+              regions: [{ id: 'jp', name: 'Tokyo', url: 'https://jp.relay.kettu.sh', state: 'connected', rtt: 18 }],
+              own: { url: 'https://own.corp:7443', state: 'connected', enabled: true, pinned: true, rtt: 9 },
+            },
+          },
+        };
+      }
+      if (req.method === 'settings.get') {
+        return {
+          result: { remote: { enabled: true, name: 'Mac Studio', relay: true, ownRelayEnabled: true, ownRelay: { url: 'https://own.corp:7443' } } },
+        };
+      }
+      return { result: { ok: true } };
+    },
+  });
+
+  await f.store.loadHostRemoteAccess(hostId);
+  const status = f.store.remoteStatusForHost(hostId);
+  const settings = f.store.remoteSettingsForHost(hostId);
+  assert.ok(status);
+  assert.ok(settings);
+  assert.equal(status.devices.length, 2);
+  assert.equal(status.officialRegions[0].label, 'Tokyo');
+  assert.equal(settings.officialRelay, true);
+  assert.equal(settings.ownRelayEnabled, true);
+
+  // Dual-relay capabilities reflect saved host metadata cleanly.
+  const caps = f.store.hostRelayCapabilities(hostId);
+  assert.equal(kit.isDualRelayHost(caps), true);
+  assert.equal(caps.ownPinned, true);
+
+  // Live push update refreshes cached remote status immediately.
+  f.store.receiveUpdate(hostId, {
+    remoteChanged: {
+      state: 'running',
+      hostName: 'Studio Renamed',
+      online: ['dev-harmony', 'dev-ipad'],
+      devices: status.devices,
+      relay: { state: 'connected', regions: [] },
+    },
+  });
+  assert.equal(f.store.remoteStatusForHost(hostId).hostName, 'Studio Renamed');
+  assert.equal(f.store.remoteStatusForHost(hostId).devices.every(d => d.online), true);
+
+  // Revoking another device returns removedSelf=false; revoking current device returns removedSelf=true.
+  assert.equal(await f.store.removeHostPairedDevice(hostId, 'dev-ipad'), false);
+  assert.equal(await f.store.removeHostPairedDevice(hostId, 'dev-harmony'), true);
 });
