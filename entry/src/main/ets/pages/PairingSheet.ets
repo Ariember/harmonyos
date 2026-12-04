@@ -105,6 +105,16 @@ export struct PairingSheet {
             .fontColor(this.palette.ink2)
             .textAlign(TextAlign.Center);
 
+          if (
+            this.store.pairing.kind === 'account' &&
+            (this.store.pairing.targetPlatform ?? '').toLowerCase().includes('linux')
+          ) {
+            Text(this.strings.pairDiscoveryDaemonHint)
+              .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .textAlign(TextAlign.Center);
+          }
+
           if (this.store.pairing.matched === true) {
             TurnDots({
               color: this.palette.control,
@@ -160,7 +170,15 @@ export struct PairingSheet {
           });
 
         if (this.store.pairing.step === 'error') {
-          Text(this.store.pairing.errorMessage === 'invalid_link' ? this.strings.pairInvalidLink : this.strings.pairFailed)
+          Text(
+            this.store.pairing.errorMessage === 'invalid_link'
+              ? this.strings.pairInvalidLink
+              : this.store.pairing.errorMessage === 'code_not_found'
+                ? this.strings.pairCodeNotFound
+                : this.store.pairing.errorMessage === 'rate_limited'
+                  ? this.strings.pairRateLimited
+                  : this.strings.pairFailed
+          )
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.danger)
             .width('100%');

@@ -78,7 +78,9 @@ import {
   SurfaceAccessChoice,
   utf8Encode,
   HostConnectionKind,
+  normalizeShortPairingCode,
   parsePairingLink,
+  redeemShortPairingCode,
   QueuedMessage,
   QuestionAnswer,
   RELAY_REGIONS_FEATURE,
@@ -99,7 +101,7 @@ import {
   WorkflowSuggestionReply,
   WorktreeInspection,
 } from '@kettu/kit';
-import { accountSession } from './AccountState';
+import { accountSession, accountTransport } from './AccountState';
 import { deviceKey } from './DeviceKey';
 import { refreshAccountComputers } from './AccountComputers';
 import { relayRegions } from './RelayRegionStore';
@@ -173,6 +175,8 @@ export interface PairingFlowState {
   step: 'input' | 'connecting' | 'verifying' | 'paired' | 'error';
   verificationCode: string;
   matched?: boolean;
+  /** Target host platform (`darwin`, `win32`, `linux`) when pairing via account discovery. */
+  targetPlatform?: string;
   errorMessage: string;
   /** The account pairing failure, for a kind 'account' error. */
   failure: string;
@@ -3088,9 +3092,12 @@ export class AppStore {
       return;
     }
     this.closePairingSheet();
-    this.pairing = { active: true, kind: 'account', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     const generation = this.pairingGeneration;
     const target: AccountHost = computer.state.host;
+    this.pairing = {
+      active: true, kind: 'account', step: 'connecting', verificationCode: '',
+      targetPlatform: target.platform, errorMessage: '', failure: '',
+    };
     let pairing: AccountPairing;
     try {
       const key = await deviceKey();
@@ -3116,11 +3123,14 @@ export class AppStore {
         if (this.pendingAccountPair !== pairing) {
           return;
         }
-        this.accountPairingStep(pairing, step, key.privateKey, generation);
+        this.accountPairingStep(pairing, step, key.privateKey, generation, target.platform);
       });
     } catch {
       if (generation !== this.pairingGeneration) return;
-      this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: 'unreachable' };
+      this.pairing = {
+        active: true, kind: 'account', step: 'error', verificationCode: '',
+        targetPlatform: target.platform, errorMessage: '', failure: 'unreachable',
+      };
       return;
     }
     this.pendingAccountPair = pairing;
@@ -3128,15 +3138,18 @@ export class AppStore {
   }
 
   private accountPairingStep(pairing: AccountPairing, step: AccountPairingStep,
-    privateKey: Uint8Array, generation: number): void {
+    privateKey: Uint8Array, generation: number, targetPlatform: string): void {
     switch (step.kind) {
       case 'connecting':
-        this.pairing = { active: true, kind: 'account', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+        this.pairing = {
+          active: true, kind: 'account', step: 'connecting', verificationCode: '',
+          targetPlatform, errorMessage: '', failure: '',
+        };
         break;
       case 'compare':
         this.pairing = {
-          active: true, kind: 'account', step: 'verifying', verificationCode: step.code, errorMessage: '',
-          failure: '', matched: step.matched,
+          active: true, kind: 'account', step: 'verifying', verificationCode: step.code,
+          targetPlatform, errorMessage: '', failure: '', matched: step.matched,
         };
         break;
       case 'failed':
@@ -3144,7 +3157,8 @@ export class AppStore {
           this.pendingAccountPair = null;
         }
         this.pairing = {
-          active: true, kind: 'account', step: 'error', verificationCode: '', errorMessage: '', failure: step.failure,
+          active: true, kind: 'account', step: 'error', verificationCode: '',
+          targetPlatform, errorMessage: '', failure: step.failure,
         };
         break;
       case 'added':
@@ -3751,17 +3765,43 @@ export class AppStore {
 
   async submitPairingLink(rawLink: string): Promise<boolean> {
     this.closePairingSheet();
-    const parsed = parsePairingLink(rawLink.trim());
+    const generation = this.pairingGeneration;
+    const trimmed = rawLink.trim();
+    let resolvedLink = trimmed;
+    let parsed = parsePairingLink(trimmed);
     if (!parsed) {
-      this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'invalid_link', failure: '' };
-      return false;
+      const shortCode = normalizeShortPairingCode(trimmed);
+      if (shortCode === null) {
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'invalid_link', failure: '' };
+        return false;
+      }
+      this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
+      const redeemed = await redeemShortPairingCode(shortCode, accountTransport);
+      if (generation !== this.pairingGeneration) { return false; }
+      if (!redeemed.ok) {
+        const errKey = redeemed.reason === 'not_found'
+          ? 'code_not_found'
+          : redeemed.reason === 'rate_limited'
+            ? 'rate_limited'
+            : redeemed.reason === 'invalid'
+              ? 'invalid_link'
+              : 'connection';
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: errKey, failure: '' };
+        return false;
+      }
+      resolvedLink = redeemed.link;
+      parsed = parsePairingLink(resolvedLink);
+      if (!parsed) {
+        this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '', errorMessage: 'connection', failure: '' };
+        return false;
+      }
     }
     const id = encodeBase64Url(parsed.hostKey);
     const link = this.newLink(id);
     this.pendingPair = link;
     this.pairing = { active: true, kind: 'link', step: 'connecting', verificationCode: '', errorMessage: '', failure: '' };
     try {
-      const host = await link.pair(rawLink.trim());
+      const host = await link.pair(resolvedLink);
       if (this.pendingPair !== link) { return false; }
       this.pendingPair = null;
       const existing = this.connections.get(host.id);
