@@ -253,6 +253,7 @@ export struct BotsTabView {
             palette: this.palette,
             isDark: this.isDark,
             reduceMotion: this.store.reduceMotion,
+            ownerTab: 1,
           });
         }
         .opacity(0.92);
@@ -265,6 +266,7 @@ export struct BotsTabView {
             palette: this.palette,
             isDark: this.isDark,
             reduceMotion: this.store.reduceMotion,
+            ownerTab: 1,
           });
         }
         .padding(3)
@@ -281,6 +283,7 @@ export struct BotsTabView {
             palette: this.palette,
             isDark: this.isDark,
             reduceMotion: this.store.reduceMotion,
+            ownerTab: 1,
           });
         }
         .opacity(0.92);
@@ -559,6 +562,7 @@ export struct BotsTabView {
                     palette: this.palette,
                     strings: this.strings,
                     isDark: this.isDark,
+                    ownerTab: 1,
                     onOpen: (): void => this.onOpenBot(bot.hostId, bot.id),
                     onEdit: (): void => this.openEditBot(bot),
                     onEditProjects: (): void => {
@@ -600,6 +604,7 @@ export struct BotsTabView {
                       palette: this.palette,
                       strings: this.strings,
                       isDark: this.isDark,
+                      ownerTab: 1,
                       onOpen: (): void => this.onOpenBot(bot.hostId, bot.id),
                       onEdit: (): void => this.openEditBot(bot),
                       onEditProjects: (): void => {
@@ -645,6 +650,7 @@ export struct BotsTabView {
                     palette: this.palette,
                     strings: this.strings,
                     isDark: this.isDark,
+                    ownerTab: 1,
                     onOpen: (): void => this.onOpenBot(bot.hostId, bot.id),
                     onEdit: (): void => this.openEditBot(bot),
                     onEditProjects: (): void => {

@@ -3,6 +3,7 @@
 // Aligned 1:1 with Kettu desktop (bot-avatar.tsx, bot-figure.tsx, bot-figure.css).
 
 import { LengthMetricsUnit } from '@kit.ArkUI';
+import { HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import {
   BOT_FIGURE_DONE_MS,
   botAvatarTileBg,
@@ -31,6 +32,8 @@ import type {
   FigureTransform,
 } from '@kettu/kit';
 import type { ThemePalette } from '../theme/Palette';
+
+export const BOT_AVATAR_ACTIVE_TAB_KEY = 'kettu_bot_avatar_active_tab';
 
 export interface BotAvatarGradientColors {
   top: string;
@@ -135,10 +138,16 @@ export struct BotFigureCanvas {
   @Prop @Watch('onModeChange') showMarks: boolean = true;
   @Prop @Watch('onModeChange') quiet: boolean = false;
   @Prop @Watch('onModeChange') reduceMotion: boolean = false;
+  /** Main tab index owning this avatar (0 = Home, 1 = Bots), or -1 when not inside a tab. */
+  @Prop @Watch('onVisibilityChange') ownerTab: number = -1;
+  @StorageProp(BOT_AVATAR_ACTIVE_TAB_KEY) @Watch('onVisibilityChange') activeTab: number = 0;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onVisibilityChange') hostForeground: boolean = true;
 
   private settings: RenderingContextSettings = new RenderingContextSettings(true);
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.settings, LengthMetricsUnit.PX);
   private ready: boolean = false;
+  private areaVisible: boolean = false;
+  private motionActive: boolean = false;
   private lastStatus: BotStatus | '' = '';
   private currentState: FigureState = 'idle';
   private prevState: FigureState = 'idle';
@@ -154,11 +163,49 @@ export struct BotFigureCanvas {
     this.lastStatus = this.status;
     this.currentState = botStatusToFigureState(this.status);
     this.prevState = this.currentState;
+    this.motionActive = this.isMotionAllowed();
     this.configureMotion(false);
   }
 
   aboutToDisappear(): void {
+    this.motionActive = false;
     this.stopAllTimers();
+  }
+
+  private isTabActive(): boolean {
+    return this.ownerTab < 0 || this.activeTab === this.ownerTab;
+  }
+
+  private isMotionAllowed(): boolean {
+    return this.hostForeground && this.isTabActive() && this.areaVisible;
+  }
+
+  private setAreaVisible(visible: boolean): void {
+    if (this.areaVisible === visible) return;
+    this.areaVisible = visible;
+    this.onVisibilityChange();
+  }
+
+  private suspendMotion(): void {
+    this.stopAllTimers();
+    if (this.currentState === 'done') {
+      this.currentState = botStatusToFigureState(this.lastStatus);
+    }
+    this.prevState = this.currentState;
+    this.motionMode = 'still';
+    this.stopMotionAtMs = 0;
+  }
+
+  onVisibilityChange(): void {
+    const allowed = this.isMotionAllowed();
+    if (allowed === this.motionActive) return;
+    this.motionActive = allowed;
+    if (!allowed) {
+      this.suspendMotion();
+    } else {
+      this.configureMotion(false);
+      this.redraw();
+    }
   }
 
   private stopAllTimers(): void {
@@ -199,7 +246,7 @@ export struct BotFigureCanvas {
     this.lastStatus = nextStatus;
     this.stopDoneTimer();
 
-    if (wasRunning && (nextStatus === 'idle' || nextStatus === '')) {
+    if (wasRunning && (nextStatus === 'idle' || nextStatus === '') && this.isMotionAllowed()) {
       this.prevState = this.currentState;
       this.currentState = 'done';
       this.configureMotion(true);
@@ -230,8 +277,12 @@ export struct BotFigureCanvas {
   }
 
   private startFrameLoop(): void {
-    if (this.frameTimer >= 0) return;
+    if (this.frameTimer >= 0 || !this.isMotionAllowed()) return;
     this.frameTimer = setInterval((): void => {
+      if (!this.isMotionAllowed()) {
+        this.suspendMotion();
+        return;
+      }
       const now = Date.now();
       if (this.stopMotionAtMs > 0 && now >= this.stopMotionAtMs) {
         this.stopFrameTimer();
@@ -249,13 +300,13 @@ export struct BotFigureCanvas {
 
   private scheduleNextBeatIfNeeded(): void {
     this.stopBeatTimer();
-    if (this.reduceMotion || this.isStillMode()) return;
+    if (this.reduceMotion || this.isStillMode() || !this.isMotionAllowed()) return;
     const range = botFigureBeatRangeMs(this.currentState);
     if (range === null) return;
     const delay = range[0] + Math.random() * (range[1] - range[0]);
     this.beatTimer = setTimeout((): void => {
       this.beatTimer = -1;
-      if (this.reduceMotion || this.isStillMode()) return;
+      if (this.reduceMotion || this.isStillMode() || !this.isMotionAllowed()) return;
       const now = Date.now();
       this.motionMode = 'once';
       this.motionStartMs = now;
@@ -269,7 +320,7 @@ export struct BotFigureCanvas {
     this.stopFrameTimer();
     this.stopBeatTimer();
 
-    if (this.reduceMotion) {
+    if (this.reduceMotion || !this.isMotionAllowed()) {
       this.motionMode = 'still';
       this.stopMotionAtMs = 0;
       this.prevState = this.currentState;
@@ -639,6 +690,9 @@ export struct BotFigureCanvas {
       .onAreaChange((): void => {
         this.redraw();
       })
+      .onVisibleAreaChange([0], (isExpanding: boolean, currentRatio: number): void => {
+        this.setAreaVisible(currentRatio > 0 || isExpanding);
+      })
       .accessibilityLevel('no');
   }
 }
@@ -656,6 +710,7 @@ export struct BotAvatarView {
   @Prop isDark: boolean = false;
   @Prop quiet: boolean = false;
   @Prop reduceMotion: boolean = false;
+  @Prop ownerTab: number = -1;
 
   private radius(): number {
     return Math.max(4, this.avatarSize * 0.265);
@@ -738,6 +793,7 @@ export struct BotAvatarView {
             showMarks: !this.quiet && this.avatarSize >= 28,
             quiet: this.quiet,
             reduceMotion: this.reduceMotion,
+            ownerTab: this.ownerTab,
           });
         }
       }

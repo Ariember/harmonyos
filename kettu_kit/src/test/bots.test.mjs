@@ -17,6 +17,7 @@ import {
   botSortTimestamp,
   derivedBotTaskTitle,
   formatBotHowToAsk,
+  hostBotsShowOrigamiSupport,
   hostSupportsOrigamiBotAvatars,
   isBotSessionDetachEligible,
   isInvalidBotAvatarError,
@@ -275,9 +276,22 @@ test('origami Bot avatar presets map legacy ids, detect host support, and wire l
   assert.equal(hostSupportsOrigamiBotAvatars('0.2.0', []), true);
   assert.equal(hostSupportsOrigamiBotAvatars('0.0.0', []), true);
   assert.equal(hostSupportsOrigamiBotAvatars('', []), false);
-  // Observed bots override version heuristics
-  assert.equal(hostSupportsOrigamiBotAvatars('0.0.0', [makeBot({ avatar: { kind: 'preset', preset: 'architect', palette: 'fox' } })]), false);
-  assert.equal(hostSupportsOrigamiBotAvatars('0.1.46', [makeBot({ avatar: { kind: 'preset', preset: 'whale', palette: 'cyan' } })]), true);
+  // Observed bots override version heuristics (independent of bot ordering)
+  const legacyBot = makeBot({ id: 'b-legacy', avatar: { kind: 'preset', preset: 'architect', palette: 'fox' } });
+  const origamiBot = makeBot({ id: 'b-turtle', avatar: { kind: 'preset', preset: 'turtle', palette: 'sage' } });
+  const whaleBot = makeBot({ id: 'b-whale', avatar: { kind: 'preset', preset: 'whale', palette: 'cyan' } });
+  const owlBot = makeBot({ id: 'b-owl', avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' } });
+  assert.equal(hostBotsShowOrigamiSupport([legacyBot, owlBot]), false);
+  assert.equal(hostBotsShowOrigamiSupport([legacyBot, origamiBot]), true);
+  assert.equal(hostBotsShowOrigamiSupport([origamiBot, legacyBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.0.0', [legacyBot]), false);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.1.46', [whaleBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.1.47', [legacyBot, origamiBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.1.47', [origamiBot, legacyBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.0.0', [legacyBot, origamiBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.0.0', [origamiBot, legacyBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.1.46', [legacyBot, whaleBot]), true);
+  assert.equal(hostSupportsOrigamiBotAvatars('0.1.47', [legacyBot]), true);
 
   // Wire avatar conversion for legacy vs origami hosts
   assert.deepEqual(

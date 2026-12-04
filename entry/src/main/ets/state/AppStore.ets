@@ -23,6 +23,7 @@ import {
   BotView,
   BotWorkspaceFileContent,
   BotWorkspaceList,
+  hostBotsShowOrigamiSupport,
   hostSupportsOrigamiBotAvatars,
   isInvalidBotAvatarError,
   wireBotAvatarForHost,
@@ -297,7 +298,7 @@ export class AppStore {
   hostProjectsByHost: Record<string, LiveProject[]> = {};
   private botAvatarPending: Set<string> = new Set();
   private botAskPending: Set<string> = new Set();
-  private legacyBotAvatarHosts: Set<string> = new Set();
+  private legacyBotAvatarHosts: Map<string, string> = new Map();
   artifacts: ArtifactSummary[] = [];
   deletedArtifacts: ArtifactSummary[] = [];
   artifactLoading: string[] = [];
@@ -890,6 +891,9 @@ export class AppStore {
   }
 
   private upsertBot(bot: BotView): void {
+    if (hostBotsShowOrigamiSupport([bot])) {
+      this.clearLegacyBotAvatarHost(bot.hostId);
+    }
     const filtered = this.bots.filter((b: BotView): boolean => !(b.hostId === bot.hostId && b.id === bot.id));
     this.bots = sortBotsHomeOrder(filtered.concat([bot]));
     this.saveListsToCache(bot.hostId);
@@ -938,6 +942,9 @@ export class AppStore {
             const update = await client.call(client.wire.listBots());
             if (this.clients.get(id) !== client || update.botList === undefined) return;
             const list = update.botList;
+            if (hostBotsShowOrigamiSupport(list.bots)) {
+              this.clearLegacyBotAvatarHost(id);
+            }
             this.bots = sortBotsHomeOrder(this.bots.filter((b: BotView): boolean => b.hostId !== id).concat(list.bots));
             this.botRequests = this.botRequests.filter((r: BotRequest): boolean => r.hostId !== id)
               .concat(list.requests)
@@ -1027,9 +1034,29 @@ export class AppStore {
     } catch { /* ignore */ }
   }
 
+  private hostVersionKey(hostId: string): string {
+    return (this.hostById(hostId)?.version ?? '').trim();
+  }
+
+  private markLegacyBotAvatarHost(hostId: string): void {
+    this.legacyBotAvatarHosts.set(hostId, this.hostVersionKey(hostId));
+  }
+
+  private clearLegacyBotAvatarHost(hostId: string): void {
+    this.legacyBotAvatarHosts.delete(hostId);
+  }
+
   hostSupportsOrigamiAvatars(hostId: string): boolean {
-    if (this.legacyBotAvatarHosts.has(hostId)) return false;
     const hostBots = this.bots.filter((b: BotView): boolean => b.hostId === hostId);
+    if (hostBotsShowOrigamiSupport(hostBots)) {
+      this.clearLegacyBotAvatarHost(hostId);
+      return true;
+    }
+    const cachedVersion = this.legacyBotAvatarHosts.get(hostId);
+    if (cachedVersion !== undefined) {
+      if (cachedVersion === this.hostVersionKey(hostId)) return false;
+      this.clearLegacyBotAvatarHost(hostId);
+    }
     return hostSupportsOrigamiBotAvatars(this.hostById(hostId)?.version, hostBots);
   }
 
@@ -1087,7 +1114,7 @@ export class AppStore {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && draft.avatar !== undefined && draft.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
-        this.legacyBotAvatarHosts.add(hostId);
+        this.markLegacyBotAvatarHost(hostId);
         res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, false)));
       } else {
         throw error instanceof Error ? error : new Error(msg);
@@ -1107,7 +1134,7 @@ export class AppStore {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (supports && changes.avatar !== undefined && changes.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
-        this.legacyBotAvatarHosts.add(hostId);
+        this.markLegacyBotAvatarHost(hostId);
         res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false)));
       } else {
         throw error instanceof Error ? error : new Error(msg);
@@ -2330,6 +2357,7 @@ export class AppStore {
     for (const link of this.connections.values()) { link.disconnect(); }
     this.connections.clear();
     this.preferSent.clear();
+    this.legacyBotAvatarHosts.clear();
     this.listRequests.clear();
     this.failedListHosts = [];
     this.hostStorageError = false;
@@ -3631,6 +3659,7 @@ export class AppStore {
         if (this.connections.get(id) !== link) { return; }
         this.connections.delete(id);
         this.preferSent.delete(id);
+        this.clearLegacyBotAvatarHost(id);
         this.clients.get(id)?.close();
         this.clients.delete(id);
         this.sessionViewers = recordDropPrefix(this.sessionViewers, id + '/');
@@ -3701,6 +3730,10 @@ export class AppStore {
     const client = this.clients.get(host.id);
     if (client === undefined) return;
     const wasOnline = this.hostOnline(host.id);
+    const cachedLegacyVersion = this.legacyBotAvatarHosts.get(host.id);
+    if (!resumed || (cachedLegacyVersion !== undefined && cachedLegacyVersion !== (host.version ?? '').trim())) {
+      this.clearLegacyBotAvatarHost(host.id);
+    }
     this.savedHosts.set(host.id, host);
     if (deviceId.length > 0) {
       this.hostDeviceIds.set(host.id, deviceId);
@@ -3938,6 +3971,7 @@ export class AppStore {
     this.hostDeviceIds.delete(hostId);
     this.workflowSuggestionsBySession = recordDropPrefix(this.workflowSuggestionsBySession, hostId + '/');
     this.listRequests.delete(hostId);
+    this.clearLegacyBotAvatarHost(hostId);
     this.failedListHosts = this.failedListHosts.filter(id => id !== hostId);
     this.savedHosts.delete(hostId);
     relayRegions.setHostRoutePreference(hostId, 'auto');

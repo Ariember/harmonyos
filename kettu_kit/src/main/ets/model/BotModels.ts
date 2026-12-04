@@ -98,16 +98,27 @@ export function toLegacyBotAvatarPreset(preset: string | undefined): string {
   }
 }
 
+/** Returns true when any bot in the list already uses a non-ambiguous canonical origami preset id. */
+export function hostBotsShowOrigamiSupport(hostBots: BotView[]): boolean {
+  for (let i = 0; i < hostBots.length; i++) {
+    const av = hostBots[i].avatar;
+    if (av.kind !== 'preset' || av.preset === undefined) continue;
+    if (av.preset !== 'owl' && isBotAvatarPreset(av.preset)) return true;
+  }
+  return false;
+}
+
 /** Returns true when a host supports the twelve new origami preset ids (Kettu desktop v0.1.47+). */
 export function hostSupportsOrigamiBotAvatars(
   hostVersion: string | undefined,
   hostBots: BotView[] = [],
 ): boolean {
+  let sawLegacyOnly = false;
   for (let i = 0; i < hostBots.length; i++) {
     const av = hostBots[i].avatar;
     if (av.kind !== 'preset' || av.preset === undefined) continue;
-    if (isLegacyOnlyBotAvatarPreset(av.preset)) return false;
     if (av.preset !== 'owl' && isBotAvatarPreset(av.preset)) return true;
+    if (isLegacyOnlyBotAvatarPreset(av.preset)) sawLegacyOnly = true;
   }
   const trimmed = (hostVersion ?? '').trim().replace(/^[vV]/, '');
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(trimmed);
@@ -115,7 +126,7 @@ export function hostSupportsOrigamiBotAvatars(
   const major = Number(match[1]);
   const minor = Number(match[2]);
   const patch = Number(match[3]);
-  if (major === 0 && minor === 0 && patch === 0) return true;
+  if (major === 0 && minor === 0 && patch === 0) return !sawLegacyOnly;
   if (major > 0) return true;
   if (minor > 1) return true;
   return minor === 1 && patch >= 47;
