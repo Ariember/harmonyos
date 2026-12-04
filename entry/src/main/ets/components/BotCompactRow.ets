@@ -96,6 +96,7 @@ export struct BotCompactRow {
         customImageUrl: this.avatarUrl(),
         palette: this.palette,
         isDark: this.isDark,
+        reduceMotion: this.store.reduceMotion,
       });
 
       Column({ space: 2.5 }) {

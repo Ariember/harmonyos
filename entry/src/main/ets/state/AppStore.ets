@@ -23,6 +23,9 @@ import {
   BotView,
   BotWorkspaceFileContent,
   BotWorkspaceList,
+  hostSupportsOrigamiBotAvatars,
+  isInvalidBotAvatarError,
+  wireBotAvatarForHost,
   buildHarmonyHello,
   buildHomeGroups,
   buildPreferMessage,
@@ -294,6 +297,7 @@ export class AppStore {
   hostProjectsByHost: Record<string, LiveProject[]> = {};
   private botAvatarPending: Set<string> = new Set();
   private botAskPending: Set<string> = new Set();
+  private legacyBotAvatarHosts: Set<string> = new Set();
   artifacts: ArtifactSummary[] = [];
   deletedArtifacts: ArtifactSummary[] = [];
   artifactLoading: string[] = [];
@@ -1023,9 +1027,72 @@ export class AppStore {
     } catch { /* ignore */ }
   }
 
+  hostSupportsOrigamiAvatars(hostId: string): boolean {
+    if (this.legacyBotAvatarHosts.has(hostId)) return false;
+    const hostBots = this.bots.filter((b: BotView): boolean => b.hostId === hostId);
+    return hostSupportsOrigamiBotAvatars(this.hostById(hostId)?.version, hostBots);
+  }
+
+  private withWireDraftAvatar(draft: BotDraft, supportsOrigami: boolean): BotDraft {
+    if (draft.avatar === undefined) return draft;
+    return {
+      name: draft.name,
+      handle: draft.handle,
+      description: draft.description,
+      avatar: wireBotAvatarForHost(draft.avatar, supportsOrigami),
+      agentId: draft.agentId,
+      model: draft.model,
+      effort: draft.effort,
+      authorizedHosts: draft.authorizedHosts,
+      unassignedTargetPolicy: draft.unassignedTargetPolicy,
+      targetMode: draft.targetMode,
+      targets: draft.targets,
+      scope: draft.scope,
+      limits: draft.limits,
+      channels: draft.channels,
+      roleMarkdown: draft.roleMarkdown,
+    };
+  }
+
+  private withWireChangesAvatar(changes: BotChanges, supportsOrigami: boolean): BotChanges {
+    if (changes.avatar === undefined) return changes;
+    return {
+      name: changes.name,
+      handle: changes.handle,
+      description: changes.description,
+      avatar: wireBotAvatarForHost(changes.avatar, supportsOrigami),
+      agentId: changes.agentId,
+      model: changes.model,
+      effort: changes.effort,
+      clearModel: changes.clearModel,
+      clearEffort: changes.clearEffort,
+      authorizedHosts: changes.authorizedHosts,
+      unassignedTargetPolicy: changes.unassignedTargetPolicy,
+      targetMode: changes.targetMode,
+      targets: changes.targets,
+      scope: changes.scope,
+      limits: changes.limits,
+      channels: changes.channels,
+      roleMarkdown: changes.roleMarkdown,
+      paused: changes.paused,
+    };
+  }
+
   async createBot(hostId: string, draft: BotDraft): Promise<BotView> {
     const client = this.requireBotClient(hostId);
-    const res = await client.call(client.wire.createBot(draft));
+    const supports = this.hostSupportsOrigamiAvatars(hostId);
+    let res: LiveSessionUpdate;
+    try {
+      res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, supports)));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (supports && draft.avatar !== undefined && draft.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
+        this.legacyBotAvatarHosts.add(hostId);
+        res = await client.call(client.wire.createBot(this.withWireDraftAvatar(draft, false)));
+      } else {
+        throw error instanceof Error ? error : new Error(msg);
+      }
+    }
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     this.upsertBot(res.botChanged);
     return res.botChanged;
@@ -1033,7 +1100,19 @@ export class AppStore {
 
   async updateBot(hostId: string, botId: string, changes: BotChanges): Promise<BotView> {
     const client = this.requireBotClient(hostId);
-    const res = await client.call(client.wire.updateBot(botId, changes));
+    const supports = this.hostSupportsOrigamiAvatars(hostId);
+    let res: LiveSessionUpdate;
+    try {
+      res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, supports)));
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (supports && changes.avatar !== undefined && changes.avatar.kind === 'preset' && isInvalidBotAvatarError(msg)) {
+        this.legacyBotAvatarHosts.add(hostId);
+        res = await client.call(client.wire.updateBot(botId, this.withWireChangesAvatar(changes, false)));
+      } else {
+        throw error instanceof Error ? error : new Error(msg);
+      }
+    }
     if (res.botChanged === undefined) throw new Error('Missing bot in host response');
     this.upsertBot(res.botChanged);
     return res.botChanged;

@@ -252,17 +252,19 @@ export struct BotsTabView {
             ground: this.palette.app,
             palette: this.palette,
             isDark: this.isDark,
+            reduceMotion: this.store.reduceMotion,
           });
         }
         .opacity(0.92);
 
         Column() {
           BotAvatarView({
-            avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+            avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
             avatarSize: 64,
             ground: this.palette.app,
             palette: this.palette,
             isDark: this.isDark,
+            reduceMotion: this.store.reduceMotion,
           });
         }
         .padding(3)
@@ -273,11 +275,12 @@ export struct BotsTabView {
 
         Column() {
           BotAvatarView({
-            avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
+            avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
             avatarSize: 46,
             ground: this.palette.app,
             palette: this.palette,
             isDark: this.isDark,
+            reduceMotion: this.store.reduceMotion,
           });
         }
         .opacity(0.92);
@@ -323,6 +326,8 @@ export struct BotsTabView {
               ground: this.palette.card,
               palette: this.palette,
               isDark: this.isDark,
+              quiet: true,
+              reduceMotion: this.store.reduceMotion,
             });
             Column({ space: 2 }) {
               Row({ space: 6 }) {
