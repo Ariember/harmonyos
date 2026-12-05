@@ -5,6 +5,7 @@ import type { KettuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { ArtifactPreview } from '../components/ArtifactPreview';
 import { KettuIcon } from '../components/KettuIcon';
+import { ProjectIconMark } from '../components/ProjectIconMark';
 import { TurnDots } from '../components/TurnDots';
 import { agentMarkMedia } from '../components/AgentMark';
 
@@ -176,7 +177,7 @@ export struct ArtifactsTabView {
     .backgroundColor(this.palette.card).borderRadius(16).border({ width: 0.6, color: this.palette.line })
     .opacity(this.online(a) ? 1 : 0.55).enabled(this.online(a))
     .accessibilityGroup(true).accessibilityText(a.title + ', ' + this.label(a.kind) + ', v' + a.version)
-    .onClick(() => this.open(a)).bindContextMenu(this.Actions.bind(this, a), ResponseType.LongPress);
+    .onClick(() => this.open(a)).bindContextMenu((): void => { this.Actions(a); }, ResponseType.LongPress);
   }
 
   @Builder
@@ -237,8 +238,20 @@ export struct ArtifactsTabView {
         this.Tools();
         ForEach(this.groupedItems(), (group: Group) => {
           if (this.grouped) {
-            Text(this.projectName(group.items[0]) + ' · ' + group.items[0].hostName)
-              .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2).margin({ top: 8, bottom: 8 });
+            Row({ space: 6 }) {
+              ProjectIconMark({
+                icon: this.store.projectIconFor(group.items[0].hostId, group.items[0].project),
+                markSize: 15,
+                fallbackKind: group.items[0].project.length > 0 ? 'folder' : 'dashed',
+                repo: this.store.projectIsRepo(group.items[0].hostId, group.items[0].project),
+                defaultIconTint: this.palette.ink2,
+                palette: this.palette,
+              });
+              Text(this.projectName(group.items[0]) + ' · ' + group.items[0].hostName)
+                .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette.ink2);
+            }
+            .alignItems(VerticalAlign.Center)
+            .margin({ top: 8, bottom: 8 });
           }
           GridRow({ columns: 2, gutter: { x: 10, y: 10 } }) {
             ForEach(group.items, (a: ArtifactSummary) => {
