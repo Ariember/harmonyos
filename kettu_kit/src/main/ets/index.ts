@@ -61,3 +61,4 @@ export * from './model/ProjectSessionOrder';
 export * from './model/ArchivedSessionsModel';
 export * from './model/DustSimulation';
 export * from './model/ExternalNavigationPlan';
+export * from './model/MarketplaceModels';
