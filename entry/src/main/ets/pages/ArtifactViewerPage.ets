@@ -13,7 +13,13 @@ import { util } from '@kit.ArkTS';
 import {
   artifactDaysLeftInTrash,
   buildArtifactCsp,
+  buildArtifactFrameUrl,
+  isCanvasArtifactContent,
+  isTextArtifactMime,
+  normalizeArtifactMimeType,
   prepareArtifactHtml,
+  resolveArtifactServedPath,
+  toExactArrayBuffer,
   utf8Decode,
 } from '@kettu/kit';
 import type {
@@ -205,6 +211,10 @@ export struct ArtifactViewerPage {
     } catch { /* ignore */ }
   }
 
+  private isCanvasArtifact(): boolean {
+    return isCanvasArtifactContent(this.art.kind, this.content?.files ?? []);
+  }
+
   private async loadContent(): Promise<void> {
     const gen = ++this.loadGen;
     this.loading = true;
@@ -228,8 +238,8 @@ export struct ArtifactViewerPage {
       if (loaded.version !== undefined && loaded.version > this.headVersion) {
         this.headVersion = loaded.version;
       }
-      this.homeUrl = `${this.rootUrl}_kettu/v/${this.shownVersion}/index.html`;
-      if (this.art.kind === 'page') {
+      this.homeUrl = buildArtifactFrameUrl(this.rootUrl, this.shownVersion, 'index.html');
+      if (this.art.kind === 'page' && !isCanvasArtifactContent(this.art.kind, loaded.files)) {
         const mark = util.generateRandomUUID().replace(/-/g, '').slice(0, 8);
         this.preparedHtml = prepareArtifactHtml(
           loaded.html,
@@ -312,11 +322,9 @@ export struct ArtifactViewerPage {
   }
 
   private fileForUrl(url: string): ArtifactFile | undefined {
-    const prefix = `${this.rootUrl}_kettu/v/${this.shownVersion}/`;
-    if (!url.startsWith(prefix) || this.content === null) return undefined;
-    let rel = url.slice(prefix.length).split(/[?#]/)[0];
-    try { rel = decodeURIComponent(rel); } catch { return undefined; }
-    if (rel.length === 0) rel = 'index.html';
+    if (this.content === null) return undefined;
+    const rel = resolveArtifactServedPath(url, this.rootUrl, this.shownVersion);
+    if (rel === null) return undefined;
     return this.content.files.find((f: ArtifactFile): boolean => f.path === rel);
   }
 
@@ -328,11 +336,27 @@ export struct ArtifactViewerPage {
       { headerKey: 'Cache-Control', headerValue: 'no-store' },
       { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' },
     ]);
-    response.setResponseEncoding('utf-8');
+    if (!url.startsWith(this.rootUrl)) {
+      response.setResponseCode(this.allowCdns ? 404 : 403);
+      response.setReasonMessage(this.allowCdns ? 'Not found' : 'Forbidden');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData('');
+      return response;
+    }
+    if (url === `${this.rootUrl}favicon.ico`) {
+      response.setResponseCode(204);
+      response.setReasonMessage('No Content');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
+      response.setResponseData('');
+      return response;
+    }
     if (url === this.homeUrl) {
       response.setResponseCode(200);
       response.setReasonMessage('OK');
       response.setResponseMimeType('text/html');
+      response.setResponseEncoding('utf-8');
       response.setResponseData(this.preparedHtml);
       return response;
     }
@@ -341,12 +365,17 @@ export struct ArtifactViewerPage {
       response.setResponseCode(404);
       response.setReasonMessage('Not found');
       response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
       response.setResponseData('');
       return response;
     }
+    const mime = normalizeArtifactMimeType(file.type, file.path);
     response.setResponseCode(200);
     response.setReasonMessage('OK');
-    response.setResponseMimeType(file.type || 'application/octet-stream');
+    response.setResponseMimeType(mime);
+    if (isTextArtifactMime(mime)) {
+      response.setResponseEncoding('utf-8');
+    }
     response.setResponseIsReady(false);
     const targetArt: ArtifactSummary = {
       id: this.art.id,
@@ -361,10 +390,12 @@ export struct ArtifactViewerPage {
       updatedAt: this.art.updatedAt,
     };
     void this.store.readArtifactFile(targetArt, file.path).then((data: Uint8Array): void => {
-      response.setResponseData(data.buffer as ArrayBuffer);
+      response.setResponseData(toExactArrayBuffer(data));
     }).catch((): void => {
       response.setResponseCode(404);
       response.setReasonMessage('Unavailable');
+      response.setResponseMimeType('text/plain');
+      response.setResponseEncoding('utf-8');
       response.setResponseData('');
     }).finally((): void => response.setResponseIsReady(true));
     return response;
@@ -436,7 +467,7 @@ export struct ArtifactViewerPage {
       });
       return items;
     }
-    if (this.art.kind === 'page') {
+    if (this.art.kind === 'page' && !this.isCanvasArtifact()) {
       items.push({
         value: (this.desktopView ? '✓ ' : '') + this.copy().desktopView,
         action: (): void => {
@@ -662,7 +693,7 @@ export struct ArtifactViewerPage {
             palette: this.palette,
             language: this.language,
           });
-        } else if (this.art.kind === 'canvas') {
+        } else if (this.isCanvasArtifact()) {
           ArtifactCanvasViewer({
             store: this.store,
             art: this.art,
