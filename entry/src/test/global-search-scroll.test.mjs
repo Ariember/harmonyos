@@ -11,6 +11,7 @@ function componentMethods(path, end) {
     .replace(/^import[\s\S]*?;\r?\n/gm, '')
     .replace(/@Component\s+export struct /, 'class ')
     .replace(/@(ObjectLink|Prop|State)\s*/g, '')
+    .replace(/@Storage(?:Prop|Link)\([^)]+\)\s*/g, '')
     .replace(/@Watch\('[^']+'\)\s*/g, '') + '\n}');
 }
 
