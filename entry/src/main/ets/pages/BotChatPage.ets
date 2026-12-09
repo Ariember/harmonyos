@@ -50,11 +50,13 @@ import { KettuIcon } from '../components/KettuIcon';
 import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
 import { TurnDots } from '../components/TurnDots';
 import { SessionDetailPage } from './SessionDetailPage';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 let botChatScreenSeq: number = 0;
 
 @Component
 export struct BotChatPage {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop @Watch('onTargetChanged') botId: string;
@@ -812,7 +814,7 @@ export struct BotChatPage {
             onReplyInstead: (): void => { this.messageInstead = true; },
           });
         }
-        .padding({ left: 8, right: 8, bottom: 8 });
+        .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
       } else {
         this.FirstComposer(bot);
       }
@@ -947,7 +949,7 @@ export struct BotChatPage {
         .alignItems(VerticalAlign.Center);
       }
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-      .margin({ left: 10, right: 10, bottom: 10 })
+      .margin({ left: 10, right: 10, bottom: 10 + this.bottomInset })
       .backgroundColor(this.palette.composerCard)
       .borderRadius(22)
       .border({ width: 0.5, color: this.palette.line });
@@ -1141,7 +1143,7 @@ export struct BotChatPage {
                     onReplyInstead: (): void => { this.messageInstead = true; },
                   });
                 }
-                .padding({ left: 8, right: 8, bottom: 8 });
+                .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
               } else if (this.activeWorkRequest() !== undefined) {
                 Column() {
                   BotLiveWorkStrip({
@@ -1152,7 +1154,7 @@ export struct BotChatPage {
                     onTap: (): void => this.openActiveWork(),
                   });
                 }
-                .padding({ left: 12, right: 12, bottom: 132 })
+                .padding({ left: 12, right: 12, bottom: 132 + this.bottomInset })
                 .hitTestBehavior(HitTestMode.Transparent);
               }
             }

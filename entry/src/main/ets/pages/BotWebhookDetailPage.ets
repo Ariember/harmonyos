@@ -27,11 +27,13 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { copyPlainText } from '../components/BotV2Parts';
 import { KettuIcon } from '../components/KettuIcon';
 import { TurnDots } from '../components/TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 // MARK: One-Time Signing Secret Sheet
 
 @Component
 export struct BotWebhookSecretSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @Prop url: string;
   @Prop secret: string;
   @Prop palette: ThemePalette;
@@ -140,7 +142,7 @@ export struct BotWebhookSecretSheet {
             .onClick((): void => this.onDismiss());
         }
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: 26 });
+        .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
       }
       .width('100%')
       .backgroundColor(this.palette.card)
@@ -156,6 +158,7 @@ export struct BotWebhookSecretSheet {
 
 @Component
 export struct BotNewWebhookSheet {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
   @Prop botId: string;
@@ -306,7 +309,7 @@ export struct BotNewWebhookSheet {
             .onClick((): void => { void this.submit(); });
           }
           .width('100%')
-          .padding({ left: 16, right: 16, bottom: 26 });
+          .padding({ left: 16, right: 16, bottom: 26 + this.bottomInset });
         }
         .scrollBar(BarState.Off)
         .constraintSize({ maxHeight: 460 });
@@ -333,6 +336,7 @@ export struct BotWebhookDetailPage {
   @Prop strings: KettuStrings;
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
   onBack: () => void = () => {};
 
@@ -720,7 +724,7 @@ export struct BotWebhookDetailPage {
           }
 
           ListItem() {
-            Column().height(28);
+            Column().height(28 + this.bottomInset);
           }
         }
         .layoutWeight(1)

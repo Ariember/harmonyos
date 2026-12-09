@@ -69,6 +69,7 @@ import {
 } from './BotV2Parts';
 import { KettuIcon } from './KettuIcon';
 import { TurnDots } from './TurnDots';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 // MARK: 1. BotReceiptCard (bot_receipt)
 
@@ -1298,6 +1299,7 @@ export struct BotWorkRequestCard {
 
 @Component
 export struct BotWorkReadOnlyBar {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop sessionId: string;
   @Prop summary: SessionSummary | undefined = undefined;
@@ -1531,6 +1533,6 @@ export struct BotWorkReadOnlyBar {
       .shadow({ radius: 14, color: this.isDark ? '#40000000' : '#18000000', offsetY: 4 });
     }
     .width('100%')
-    .padding({ left: 12, right: 12, top: 4, bottom: 10 });
+    .padding({ left: 12, right: 12, top: 4, bottom: 10 + this.bottomInset });
   }
 }
