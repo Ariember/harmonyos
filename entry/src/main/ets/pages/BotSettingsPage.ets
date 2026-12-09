@@ -72,6 +72,7 @@ import {
 } from '../components/BotV2Parts';
 import { KettuIcon } from '../components/KettuIcon';
 import { BotNewWebhookSheet, BotWebhookSecretSheet } from './BotWebhookDetailPage';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
 const SETTINGS_TABS: BotSettingsTab[] = ['role', 'resources', 'collab', 'entries', 'advanced'];
 /** 可选防跑飞限额字段枚举，与桌面端 Bot 设置项对齐。 */
@@ -91,6 +92,7 @@ export struct BotSettingsPage {
   @Prop strings: KettuStrings;
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
 
   onBack: () => void = () => {};
   onDeleted: () => void = () => {};
@@ -820,7 +822,7 @@ export struct BotSettingsPage {
         .border({ width: 0.5, color: this.palette.line });
       }
 
-      ListItem() { Column().height(28); }
+      ListItem() { Column().height(28 + this.bottomInset); }
     }
     .layoutWeight(1)
     .width('100%')
@@ -940,7 +942,7 @@ export struct BotSettingsPage {
         }, (g: BotGrant): string => `${botGrantId(g)}-${g.level}`);
       }
 
-      ListItem() { Column().height(28); }
+      ListItem() { Column().height(28 + this.bottomInset); }
     }
     .layoutWeight(1)
     .width('100%')
@@ -1129,7 +1131,7 @@ export struct BotSettingsPage {
         }
       }
 
-      ListItem() { Column().height(28); }
+      ListItem() { Column().height(28 + this.bottomInset); }
     }
     .layoutWeight(1)
     .width('100%')
@@ -1269,7 +1271,7 @@ export struct BotSettingsPage {
         }, (wh: BotWebhook): string => `wh-${wh.id}-${wh.enabled}-${wh.name}`);
       }
 
-      ListItem() { Column().height(28); }
+      ListItem() { Column().height(28 + this.bottomInset); }
     }
     .layoutWeight(1)
     .width('100%')
@@ -1407,7 +1409,7 @@ export struct BotSettingsPage {
           .onClick((): void => { this.deleteSheetOpen = true; });
       }
 
-      ListItem() { Column().height(28); }
+      ListItem() { Column().height(28 + this.bottomInset); }
     }
     .layoutWeight(1)
     .width('100%')

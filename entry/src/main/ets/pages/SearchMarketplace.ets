@@ -13,6 +13,7 @@ import {
   SegmentButtonOptions,
   SegmentButtonTextItem,
 } from '@kit.ArkUI';
+import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import {
   MARKETPLACE_CATEGORIES,
   MARKETPLACE_PRIMARY_SPACES,
@@ -129,6 +130,7 @@ function emptyInstalledSummary(): MarketplaceInstalledSummary {
 
 @Component
 export struct SearchMarketplace {
+  @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink store: AppStore;
   @Prop @Watch('refreshSegmentOptions') palette: ThemePalette;
   @Prop @Watch('refreshSegmentOptions') strings: KettuStrings;
@@ -1509,7 +1511,7 @@ export struct SearchMarketplace {
             }
           }
           .width('100%')
-          .padding({ left: 16, right: 16, bottom: 32 });
+          .padding({ left: 16, right: 16, bottom: 32 + this.bottomInset });
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off);
@@ -1970,7 +1972,7 @@ export struct SearchMarketplace {
             }
           }
           .width('100%')
-          .padding({ left: 16, right: 16, bottom: 32 });
+          .padding({ left: 16, right: 16, bottom: 32 + this.bottomInset });
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off);
@@ -2028,7 +2030,7 @@ export struct SearchMarketplace {
         .borderRadius(20)
         .backgroundColor(this.palette.card)
         .clip(true)
-        .margin({ left: 16, right: 16, top: 6, bottom: 32 });
+        .margin({ left: 16, right: 16, top: 6, bottom: 32 + this.bottomInset });
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off);
