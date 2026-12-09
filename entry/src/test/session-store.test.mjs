@@ -474,6 +474,24 @@ test('new session attaches only records owned by the selected host', async t => 
   assert.equal(f.store.newTiles.length, 0);
 });
 
+test('a sub-session starts with its first message in the parent project and can send only an attachment', async t => {
+  const f = setup(t);
+  f.store.sessions = [{ ...f.store.sessions[0], projectPath: '/parent/worktree', branch: 'feature' }];
+  const file = { id: 'child-file', type: 'file', name: 'notes.txt' };
+  f.respond = () => ({ id: 'child', agentId: 'other', projectPath: '/parent/worktree', status: 'ready' });
+  await assert.rejects(f.store.createSubSession(f.id, 'other', {}, '   ', []), /first message/);
+  await assert.rejects(f.store.createSubSession('host/missing', 'other', {}, 'hi', []), /Parent/);
+  assert.equal(f.calls.length, 0);
+  const options = { mode: 'review' };
+  assert.equal(await f.store.createSubSession(f.id, 'other', options, '', [file]), 'host/child');
+  assert.deepEqual(f.calls[0].params, {
+    parentId: 'session', projectPath: '/parent/worktree', agentId: 'other', options,
+    prompt: [{ type: 'ref', ref: { kind: 'attachment', attachment: file } }],
+  });
+  await f.store.createSubSession(f.id, 'other', options, '  hello  ', []);
+  assert.deepEqual(f.calls[1].params.prompt, [{ type: 'text', text: 'hello' }]);
+});
+
 test('restoring a failed send alongside newer attachments keeps every tile and enforces the send limit', async t => {
   const f = setup(t);
   const box = f.store.attachmentBox(f.id, 'host');
