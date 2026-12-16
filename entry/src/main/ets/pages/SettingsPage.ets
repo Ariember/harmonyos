@@ -110,6 +110,20 @@ interface ReleaseNoteEntry {
 
 const HARMONY_RELEASES: ReleaseNoteEntry[] = [
   {
+    version: '0.1.20',
+    date: '2026-12',
+    itemsEn: [
+      'Fixed rendering of inline and display LaTeX formulas, escaped pipes in Markdown tables, and scrolling in tall diagrams (#152).',
+      'You can now choose a model offered by the host before sending the first message in a new Codex session (#150).',
+      'Aligned the composer with messages in split view and rounded the New Session button. Reasoning effort and device names now use the available width. Chinese labels for Routines are consistent across the app (#150).',
+    ],
+    itemsZh: [
+      '修复行内和独立成行的 LaTeX 公式显示问题，修正 Markdown 表格中的转义竖线，并支持滚动查看长图表（#152）。',
+      '新建 Codex 会话时，可在发送首条消息前选择主机提供的模型（#150）。',
+      '双栏模式下输入框与消息对齐，「新建会话」按钮改用圆角。思考强度和设备名称有足够空间时会完整显示，「定时任务」译名已统一（#150）。',
+    ],
+  },
+  {
     version: '0.1.19',
     date: '2026-12',
     itemsEn: [
