@@ -43,6 +43,7 @@ import {
   mediaFileSourceKey,
   needsRewindConfirmation,
   rawSessionIdOf,
+  resolveAdaptiveLayout,
   resolveSessionProviderModelLabel,
   sessionContinuesAtOf,
   waitingOpenRequests,
@@ -110,7 +111,9 @@ import {
 import { WorkLine } from '../components/WorkLine';
 import { AudioClipView, LocalFilePreviewSheet, MediaViewerSheet } from '../components/MediaViewerSheet';
 import { ArtifactViewerPage } from './ArtifactViewerPage';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, WINDOW_HEIGHT_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
+
+const THREAD_HORIZONTAL_INSET_VP: number = 16;
 
 type ActiveSheetKind =
   | 'none'
@@ -144,6 +147,8 @@ export struct SessionDetailPage {
   @Prop isDark: boolean = false;
   @Prop topInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
+  @StorageProp(WINDOW_HEIGHT_KEY) windowHeightVp: number = 840;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
@@ -1489,6 +1494,14 @@ export struct SessionDetailPage {
     }
     return out;
   }
+  // Aligns the outer composer container with the 16 vp transcript margins in docked split layouts
+  // while preserving the edge-to-edge bottom tray on compact single-column screens.
+  private composerHorizontalInset(): number {
+    return resolveAdaptiveLayout(this.windowWidthVp, this.windowHeightVp).canDockSidebar
+      ? THREAD_HORIZONTAL_INSET_VP
+      : 0;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       ThemeBackgroundLayer({
@@ -1753,8 +1766,8 @@ export struct SessionDetailPage {
               }
             }.width('100%').alignItems(HorizontalAlign.Start)
               .padding({
-                left: 16,
-                right: 16,
+                left: THREAD_HORIZONTAL_INSET_VP,
+                right: THREAD_HORIZONTAL_INSET_VP,
                 top: planStripVisible(this.store.activeThread.plan ?? [], this.isThreadRunning()) ? 52 : 16,
                 bottom: 18,
               })
@@ -2054,85 +2067,92 @@ export struct SessionDetailPage {
             .backgroundColor(this.palette.attTint)
             .border({ width: { top: 0.5 }, color: this.palette.attRing });
           }
-          ComposerBar({
-            editor: this.editor,
-            session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
-            projectIcon: this.store.activeSummary !== undefined
-              ? this.store.projectIconFor(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
-              : undefined,
-            projectRepo: this.store.activeSummary !== undefined
-              ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
-              : false,
-            activeProvider: this.activeSessionProvider(),
-            activeProviderName: this.activeProviderName(),
-            activeProviderModelName: this.activeProviderModelName(),
-            officialDisabled: this.sessionOfficialDisabled(),
-            hasUsableProvider: this.sessionBoundProviders().length > 0,
-            items: this.store.activeTiles,
-            canAttach: this.canAttach(),
-            onRemoveAttachment: (key: string): void => this.store.removeAttachment(this.sessionId, key),
-            onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,
-              this.store.activeSummary?.hostId ?? '', text, this.strings.language),
-            draft: this.store.activeDraft, queuedSend: this.store.queuedSend,
-            palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
-            isDark: this.isDark,
-            online: this.store.isLive(this.sessionId),
-            canSend: this.store.canSend(this.sessionId),
-            openCard: this.card,
-            limitPercent: this.tightestLimit()?.percent ?? -1,
-            limitLabel: this.tightestLimit() !== null ? usageLimitsBarName(this.tightestLimit()!.limit, this.strings.language) : '',
-            limitLevel: this.tightestLimit()?.level ?? 'ok',
-            limitReached: this.tightestLimit()?.reached === true,
-            planLimitDisplayMode: this.store.planLimitDisplayMode,
-            returnToSend: this.store.returnToSend,
-            runningSendMode: this.store.runningSendMode,
-            supportsSteering: this.supportsSteeringNow(),
-            promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
-            switchingToAgentId: this.switchingToAgentId,
-            switchingToAgentName: this.switchingToAgentId.length > 0
-              ? this.store.agentNameForHost(this.resolvedHostId(), this.switchingToAgentId)
-              : '',
-            switchSummarize: this.switchSummarize,
-            mentionFiles: this.mentionFiles,
-            browserTabs: this.store.browserTabsForSession(this.sessionId),
-            sessionTerminals: this.store.sessionTerminalsByHost[this.resolvedHostId()] ?? [],
-            sessionDevices: this.store.sessionDevicesByHost[this.resolvedHostId()] ?? [],
-            pluginMentionGroups: this.pluginMentionGroups,
-            mentionSearching: this.mentionSearching,
-            onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
-            onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
-              this.store.sendMessage(this.sessionId, text, action, refs),
-            onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
-              this.handleSwitchAgentSend(text, refs),
-            onCancelSwitchAgent: (): void => {
-              this.switchingToAgentId = '';
-              this.switchSummarize = false;
-            },
-            onToggleSwitchSummarize: (): void => {
-              this.switchSummarize = !this.switchSummarize;
-            },
-            onPutBack: (): Promise<void> => this.handlePutBack(),
-            onAttachProjectFile: async (path: string): Promise<void> => {
-              const folder = this.resolvedFolder();
-              if (folder.length > 0) {
-                await this.store.attachProjectFile(this.sessionId, folder, path);
-              }
-            },
-            onMentionQueryChange: (query: string | null): void => this.handleMentionQueryChange(query),
-            onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
-            onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
-              this.store.queueAction(this.sessionId, item, action),
-            onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
-            onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
-            onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
-            onOpenInfo: (): void => this.openSheet('info'),
-            suppressLimitTab: this.reachedPlanLimit() !== null,
-            onCompactBeforeSend: async (): Promise<void> => {
-              await this.store.sendMessage(this.sessionId, '/compact', 'send');
-            },
-            onGeometry: (geometry: ComposerGeometry): void => {
-              this.geometry = geometry;
-            },
+          Column() {
+            ComposerBar({
+              editor: this.editor,
+              session: this.store.activeSummary, thread: this.store.activeThread, host: this.store.activeHost,
+              projectIcon: this.store.activeSummary !== undefined
+                ? this.store.projectIconFor(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+                : undefined,
+              projectRepo: this.store.activeSummary !== undefined
+                ? this.store.projectIsRepo(this.store.activeSummary.hostId, this.store.activeSummary.projectPath)
+                : false,
+              activeProvider: this.activeSessionProvider(),
+              activeProviderName: this.activeProviderName(),
+              activeProviderModelName: this.activeProviderModelName(),
+              officialDisabled: this.sessionOfficialDisabled(),
+              hasUsableProvider: this.sessionBoundProviders().length > 0,
+              items: this.store.activeTiles,
+              canAttach: this.canAttach(),
+              onRemoveAttachment: (key: string): void => this.store.removeAttachment(this.sessionId, key),
+              onPasteAttachment: (text: string): boolean => this.store.attachPaste(this.sessionId,
+                this.store.activeSummary?.hostId ?? '', text, this.strings.language),
+              draft: this.store.activeDraft, queuedSend: this.store.queuedSend,
+              palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex,
+              isDark: this.isDark,
+              online: this.store.isLive(this.sessionId),
+              canSend: this.store.canSend(this.sessionId),
+              openCard: this.card,
+              limitPercent: this.tightestLimit()?.percent ?? -1,
+              limitLabel: this.tightestLimit() !== null ? usageLimitsBarName(this.tightestLimit()!.limit, this.strings.language) : '',
+              limitLevel: this.tightestLimit()?.level ?? 'ok',
+              limitReached: this.tightestLimit()?.reached === true,
+              planLimitDisplayMode: this.store.planLimitDisplayMode,
+              returnToSend: this.store.returnToSend,
+              runningSendMode: this.store.runningSendMode,
+              supportsSteering: this.supportsSteeringNow(),
+              promptSuggestionsEnabled: this.store.hostPromptSuggestionsEnabled(this.resolvedHostId()),
+              switchingToAgentId: this.switchingToAgentId,
+              switchingToAgentName: this.switchingToAgentId.length > 0
+                ? this.store.agentNameForHost(this.resolvedHostId(), this.switchingToAgentId)
+                : '',
+              switchSummarize: this.switchSummarize,
+              mentionFiles: this.mentionFiles,
+              browserTabs: this.store.browserTabsForSession(this.sessionId),
+              sessionTerminals: this.store.sessionTerminalsByHost[this.resolvedHostId()] ?? [],
+              sessionDevices: this.store.sessionDevicesByHost[this.resolvedHostId()] ?? [],
+              pluginMentionGroups: this.pluginMentionGroups,
+              mentionSearching: this.mentionSearching,
+              onDraft: (text: string): void => this.store.setDraft(this.sessionId, text),
+              onSend: (text: string, action: 'send' | 'now' | 'deny', refs: ContentRefItem[]): Promise<boolean> =>
+                this.store.sendMessage(this.sessionId, text, action, refs),
+              onSwitchAgentSend: (text: string, refs: ContentRefItem[]): Promise<boolean> =>
+                this.handleSwitchAgentSend(text, refs),
+              onCancelSwitchAgent: (): void => {
+                this.switchingToAgentId = '';
+                this.switchSummarize = false;
+              },
+              onToggleSwitchSummarize: (): void => {
+                this.switchSummarize = !this.switchSummarize;
+              },
+              onPutBack: (): Promise<void> => this.handlePutBack(),
+              onAttachProjectFile: async (path: string): Promise<void> => {
+                const folder = this.resolvedFolder();
+                if (folder.length > 0) {
+                  await this.store.attachProjectFile(this.sessionId, folder, path);
+                }
+              },
+              onMentionQueryChange: (query: string | null): void => this.handleMentionQueryChange(query),
+              onStop: (): Promise<void> => this.store.sessionAction(this.sessionId, 'cancel'),
+              onQueue: (item: QueuedMessage, action: 'sendNow' | 'edit' | 'remove'): Promise<void> =>
+                this.store.queueAction(this.sessionId, item, action),
+              onRemoveHeld: (id: string): void => { void this.store.removeHeld(this.sessionId, id); },
+              onResume: (): Promise<void> => this.store.sessionAction(this.sessionId, 'resumeQueue'),
+              onCardToggle: (kind: ComposerCardKind): void => this.toggleCard(kind),
+              onOpenInfo: (): void => this.openSheet('info'),
+              suppressLimitTab: this.reachedPlanLimit() !== null,
+              onCompactBeforeSend: async (): Promise<void> => {
+                await this.store.sendMessage(this.sessionId, '/compact', 'send');
+              },
+              onGeometry: (geometry: ComposerGeometry): void => {
+                this.geometry = geometry;
+              },
+            });
+          }
+          .width('100%')
+          .padding({
+            left: this.composerHorizontalInset(),
+            right: this.composerHorizontalInset(),
           });
         }
       }.width('100%').height('100%').backgroundColor(this.palette.app)
