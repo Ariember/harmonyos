@@ -1063,6 +1063,7 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'phone',
       title: this.strings.youName,
+      expandValue: true,
       value: resolveEffectiveDeviceName(this.store.chosenDeviceName, this.defaultDeviceName()),
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
@@ -3208,14 +3209,11 @@ struct SettingsCardRow {
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop value: string = '';
+  @Prop expandValue: boolean = false;
   @Prop tail: 'chevron' | 'external' | 'none' = 'chevron';
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
   onTap: () => void = () => {};
-
-  private titleMaxWidth(): string {
-    return this.value.length <= 8 ? '58%' : '48%';
-  }
 
   build() {
     Row({ space: 12 }) {
@@ -3226,80 +3224,38 @@ struct SettingsCardRow {
           tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
         });
       }
-      .width(24)
-      .flexShrink(0);
-      if (this.value.length > 0 && this.subtitle.length === 0) {
+      .width(24);
+      Column({ space: 2 }) {
         Text(this.title)
           .fontSize(scaledFont(16, this.textSizeIndex))
           .fontColor(this.palette.ink)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: this.titleMaxWidth() })
-          .flexShrink(0);
-        Text(this.value)
-          .fontSize(scaledFont(14, this.textSizeIndex))
-          .fontColor(this.palette.ink2)
-          .maxLines(1)
-          .wordBreak(WordBreak.BREAK_ALL)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End)
-          .layoutWeight(1);
-      } else if (this.value.length > 0) {
-        Column({ space: 2 }) {
-          Text(this.title)
-            .fontSize(scaledFont(16, this.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: '100%' });
+          .textOverflow({ overflow: TextOverflow.Ellipsis });
+        if (this.subtitle.length > 0) {
           Text(this.subtitle)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .lineHeight(scaledFont(17, this.textSizeIndex))
             .fontColor(this.palette.ink3)
             .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: '100%' });
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
-        .alignItems(HorizontalAlign.Start)
-        .constraintSize({ maxWidth: this.titleMaxWidth() })
-        .flexShrink(0);
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(this.expandValue ? 0 : 1);
+      if (this.value.length > 0) {
         Text(this.value)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontColor(this.palette.ink2)
           .maxLines(1)
-          .wordBreak(WordBreak.BREAK_ALL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.End)
-          .layoutWeight(1);
-      } else {
-        Column({ space: 2 }) {
-          Text(this.title)
-            .fontSize(scaledFont(16, this.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
-          if (this.subtitle.length > 0) {
-            Text(this.subtitle)
-              .fontSize(scaledFont(12.5, this.textSizeIndex))
-              .lineHeight(scaledFont(17, this.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis });
-          }
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1);
+          .layoutWeight(this.expandValue ? 1 : 0)
+          .constraintSize({ maxWidth: this.expandValue ? '100%' : '40%' });
       }
       if (this.tail === 'chevron') {
-        Stack() {
-          KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
-        }
-        .flexShrink(0);
+        KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
       } else if (this.tail === 'external') {
-        Stack() {
-          KettuIcon({ icon: 'external', iconSize: 14, tint: this.palette.faint });
-        }
-        .flexShrink(0);
+        KettuIcon({ icon: 'external', iconSize: 14, tint: this.palette.faint });
       }
     }
     .width('100%')

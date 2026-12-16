@@ -132,7 +132,6 @@ export struct NewSessionComposer {
   onGeometry: (geometry: ComposerGeometry) => void = () => {};
   @State private caret: number = 0;
   @State private activeMention: MentionQuery | null = null;
-  @State private modelSlotWidth: number = 0;
   private controlsY: number = 0;
   private trayItemY: number = 0;
   private composerY: number = 0;
@@ -292,7 +291,6 @@ export struct NewSessionComposer {
               KettuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.fox });
             }
             .height(30)
-            .flexShrink(0)
             .padding({ left: 9, right: 8 })
             .borderRadius(15)
             .backgroundColor(this.palette.attTint)
@@ -306,7 +304,6 @@ export struct NewSessionComposer {
               }
               .width(30)
               .height(30)
-              .flexShrink(0)
               .borderRadius(15)
               .backgroundColor(this.palette.subtle)
               .onClick((): void => this.onTapWorkflow());
@@ -318,18 +315,10 @@ export struct NewSessionComposer {
             }
           }
           .layoutWeight(1)
-          .justifyContent(FlexAlign.End)
-          .clip(true)
-          .onAreaChange((_old: Area, next: Area): void => {
-            const w = Number(next.width);
-            if (w > 0 && Math.abs(w - this.modelSlotWidth) >= 1) {
-              this.modelSlotWidth = w;
-            }
-          });
+          .justifyContent(FlexAlign.End);
           Row() {
             SendFace({ ready: this.enabledState && !this.starting && attachmentsReady(this.items), starting: this.starting, palette: this.palette });
           }
-          .flexShrink(0)
           .onClick(() => {
             if (this.canStart()) this.onSend();
           })
@@ -476,7 +465,6 @@ export struct NewSessionComposer {
     }
     .width(34)
     .height(34)
-    .flexShrink(0)
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
     .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
@@ -502,7 +490,6 @@ export struct NewSessionComposer {
           .constraintSize({ maxWidth: 90 });
       }
       .constraintSize({ minHeight: 34 })
-      .flexShrink(0)
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
@@ -521,26 +508,6 @@ export struct NewSessionComposer {
     if (option === undefined) return '';
     const choice = option.choices.find((item: ConfigChoice): boolean => item.value === option.value);
     return choice?.name ?? String(option.value);
-  }
-
-  private providerBadgeMaxWidth(): number {
-    if (this.modelSlotWidth <= 0) return 82;
-    return Math.min(82, Math.max(36, Math.floor(this.modelSlotWidth * 0.32)));
-  }
-
-  private effortMaxWidth(): number {
-    if (this.modelSlotWidth <= 0) return 88;
-    const hasProvider = this.activeProvider !== null && this.activeProviderName.length > 0;
-    const providerReserve = hasProvider
-      ? Math.min(this.providerBadgeMaxWidth(), this.activeProviderName.length * 7 + 10) + 4
-      : 0;
-    const textBudget = Math.max(0, this.modelSlotWidth - 50 - providerReserve);
-    const modelNatural = Math.max(24, Math.ceil(this.modelChipName().length * 8.5));
-    const minModel = Math.min(52, modelNatural, Math.floor(textBudget * 0.55));
-    const maxAfterMinModel = Math.max(24, textBudget - minModel);
-    const wantedModel = Math.min(modelNatural, Math.floor(textBudget * 0.55));
-    const balancedCap = Math.max(88, textBudget - wantedModel);
-    return Math.min(maxAfterMinModel, balancedCap);
   }
 
   @Builder
@@ -564,7 +531,7 @@ export struct NewSessionComposer {
             .borderRadius(5)
             .backgroundColor(this.palette.subtle)
             .maxLines(1)
-            .constraintSize({ maxWidth: this.providerBadgeMaxWidth() })
+            .constraintSize({ maxWidth: 82 })
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
         Text(this.modelChipName())
@@ -573,7 +540,6 @@ export struct NewSessionComposer {
           .fontColor(this.officialDisabled && this.activeProvider === null && !this.hasUsableProvider
             ? this.palette.warning : this.palette.ink)
           .maxLines(1)
-          .wordBreak(WordBreak.BREAK_ALL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
         if (this.speedBadge() !== null) {
@@ -593,14 +559,12 @@ export struct NewSessionComposer {
             .fontSize(14)
             .fontColor(this.palette.threadMuted)
             .maxLines(1)
-            .wordBreak(WordBreak.BREAK_ALL)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .constraintSize({ maxWidth: this.effortMaxWidth() });
+            .flexShrink(1);
         }
         KettuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
       }
       .constraintSize({ minHeight: 34, maxWidth: '100%' })
-      .flexShrink(1)
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .clip(true)
