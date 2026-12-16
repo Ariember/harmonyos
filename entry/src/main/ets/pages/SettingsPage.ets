@@ -1063,6 +1063,7 @@ export struct SettingsPage {
     SettingsCardRow({
       icon: 'phone',
       title: this.strings.youName,
+      expandValue: true,
       value: resolveEffectiveDeviceName(this.store.chosenDeviceName, this.defaultDeviceName()),
       palette: this.livePalette(),
       textSizeIndex: this.store.textSizeIndex,
@@ -3208,6 +3209,7 @@ struct SettingsCardRow {
   @Prop title: string = '';
   @Prop subtitle: string = '';
   @Prop value: string = '';
+  @Prop expandValue: boolean = false;
   @Prop tail: 'chevron' | 'external' | 'none' = 'chevron';
   @Prop palette: ThemePalette;
   @Prop textSizeIndex: number = 2;
@@ -3239,14 +3241,16 @@ struct SettingsCardRow {
         }
       }
       .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1);
+      .layoutWeight(this.expandValue ? 0 : 1);
       if (this.value.length > 0) {
         Text(this.value)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontColor(this.palette.ink2)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: '40%' });
+          .textAlign(TextAlign.End)
+          .layoutWeight(this.expandValue ? 1 : 0)
+          .constraintSize({ maxWidth: this.expandValue ? '100%' : '40%' });
       }
       if (this.tail === 'chevron') {
         KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
