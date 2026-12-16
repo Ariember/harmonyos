@@ -2,6 +2,7 @@ html,
 body {
   margin: 0;
   padding: 0;
+  overflow: hidden;
   background: transparent;
   -webkit-text-size-adjust: 100%;
 }
@@ -11,6 +12,7 @@ body {
   left: 0;
   top: 0;
   display: inline-block;
+  width: max-content;
 }
 
 #stage.math {

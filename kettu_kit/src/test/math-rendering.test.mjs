@@ -1,0 +1,286 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  decodeRenderBridgeOutcome,
+  parseMarkdown,
+  prepareMathMarkup,
+  splitMathErrorSource,
+  splitReply,
+} from '../main/ets/index.ts';
+import {
+  argbHexToCssColor,
+  InlineMathCache,
+} from '../../../entry/src/main/ets/state/InlineMathCache.ts';
+
+test('decodeRenderBridgeOutcome guards against null Promise returns and parses valid/error payloads', () => {
+  // Regression for Issue #152: ArkWeb runJavaScript returned "null" for unawaited JS Promises,
+  // which previously parsed to `null` and crashed on `parsed.ok`.
+  assert.deepEqual(decodeRenderBridgeOutcome('null'), {
+    ok: false,
+    message: 'Invalid renderer response',
+    start: -1,
+  });
+  assert.deepEqual(decodeRenderBridgeOutcome(''), {
+    ok: false,
+    message: 'Invalid renderer response',
+    start: -1,
+  });
+  assert.deepEqual(decodeRenderBridgeOutcome('"null"'), {
+    ok: false,
+    message: 'Invalid renderer response',
+    start: -1,
+  });
+  assert.deepEqual(decodeRenderBridgeOutcome('123'), {
+    ok: false,
+    message: 'Invalid renderer response',
+    start: -1,
+  });
+  assert.deepEqual(decodeRenderBridgeOutcome('[]'), {
+    ok: false,
+    message: 'Invalid renderer response',
+    start: -1,
+  });
+  assert.deepEqual(decodeRenderBridgeOutcome('{malformed'), {
+    ok: false,
+    message: 'Invalid renderer response',
+    start: -1,
+  });
+
+  const direct = decodeRenderBridgeOutcome('{"ok":true,"width":248,"height":176,"baseline":24}');
+  assert.deepEqual(direct, {
+    ok: true,
+    width: 248,
+    height: 176,
+    baseline: 24,
+  });
+
+  const doubleEncoded = decodeRenderBridgeOutcome(
+    JSON.stringify('{"ok":true,"width":92,"height":28,"baseline":19}'),
+  );
+  assert.deepEqual(doubleEncoded, {
+    ok: true,
+    width: 92,
+    height: 28,
+    baseline: 19,
+  });
+
+  const parseErr = decodeRenderBridgeOutcome(
+    '{"ok":false,"message":"Undefined control sequence: \\\\foo","start":7}',
+  );
+  assert.deepEqual(parseErr, {
+    ok: false,
+    message: 'Undefined control sequence: \\foo',
+    start: 7,
+  });
+  assert.deepEqual(splitMathErrorSource('a + b + \\foo', parseErr.start ?? 0), {
+    fine: 'a + b +',
+    wrong: ' \\foo',
+  });
+});
+
+test('parseMarkdown parses Issue #152 aligned pmatrix blocks, inline formulas, and table math cells', () => {
+  const md = [
+    '假设一个矩阵由4个列向量组成：',
+    '',
+    '$$A=(\\alpha_1,\\alpha_2,\\alpha_3,\\alpha_4)$$',
+    '',
+    '已知它的秩为2，其中 $\\alpha_1,\\alpha_2$ 线性无关，并且：',
+    '',
+    '$$',
+    '\\begin{aligned}',
+    'AA^+b',
+    '&=',
+    '\\begin{pmatrix}',
+    '1&1&0\\\\',
+    '0&0&1\\\\',
+    '1&1&0',
+    '\\end{pmatrix}',
+    '\\begin{pmatrix}',
+    '\\frac32\\\\',
+    '\\frac32\\\\',
+    '3',
+    '\\end{pmatrix}\\\\',
+    '&=',
+    '\\begin{pmatrix}',
+    '3\\\\3\\\\3',
+    '\\end{pmatrix}\\\\',
+    '&\\neq',
+    '\\begin{pmatrix}',
+    '2\\\\3\\\\4',
+    '\\end{pmatrix}',
+    '\\end{aligned}',
+    '$$',
+    '',
+    '| 原矩阵的列 | 如何表示 | 范数 |',
+    '| :--- | :--- | :--- |',
+    '| $\\alpha_1$ | $1\\alpha_1+0\\alpha_2$ | $\\|Ax - b\\|_2$ |',
+  ].join('\n');
+
+  const blocks = parseMarkdown(md);
+  const mathBlocks = blocks.filter((b) => b.kind === 'code' && b.language === 'math');
+  assert.equal(mathBlocks.length, 2);
+  assert.equal(mathBlocks[0].equationNumber, 1);
+  assert.equal(mathBlocks[0].code, 'A=(\\alpha_1,\\alpha_2,\\alpha_3,\\alpha_4)');
+  assert.equal(mathBlocks[1].equationNumber, 2);
+  assert.match(mathBlocks[1].code ?? '', /\\begin\{aligned\}/);
+  assert.match(mathBlocks[1].code ?? '', /\\begin\{pmatrix\}/);
+  assert.match(mathBlocks[1].code ?? '', /\\frac32/);
+
+  const inlinePara = blocks.find(
+    (b) => b.kind === 'paragraph' && b.spans.some((s) => s.inlineMath === true),
+  );
+  assert.ok(inlinePara);
+  const inlineSpan = inlinePara.spans.find((s) => s.inlineMath === true);
+  assert.equal(inlineSpan?.text, '\\alpha_1,\\alpha_2');
+
+  const table = blocks.find((b) => b.kind === 'table');
+  assert.ok(table && table.rows);
+  assert.equal(table.rows[1][0][0].inlineMath, true);
+  assert.equal(table.rows[1][0][0].text, '\\alpha_1');
+  assert.equal(table.rows[1][1][0].inlineMath, true);
+  assert.equal(table.rows[1][1][0].text, '1\\alpha_1+0\\alpha_2');
+  // LaTeX double-bar norm `\|` inside table inline math must not be corrupted into single `|`.
+  assert.equal(table.rows[1][2][0].inlineMath, true);
+  assert.equal(table.rows[1][2][0].text, '\\|Ax - b\\|_2');
+});
+
+test('prepareMathMarkup and splitReply support compact multiline $$\\begin{aligned}...\\end{aligned}$$ blocks', () => {
+  const compact = [
+    '$$\\begin{aligned}',
+    '\\alpha_3 &= 2\\alpha_1 + 3\\alpha_2 \\\\',
+    '\\alpha_4 &= 4\\alpha_1 + 5\\alpha_2',
+    '\\end{aligned}$$',
+  ].join('\n');
+  const blocks = parseMarkdown(compact);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].kind, 'code');
+  assert.equal(blocks[0].language, 'math');
+  assert.equal(blocks[0].equationNumber, 1);
+  assert.match(blocks[0].code ?? '', /^\\begin\{aligned\}/);
+  assert.match(blocks[0].code ?? '', /\\end\{aligned\}$/);
+
+  // Long replies (>= 2048 chars) must not split across a blank line inside a multiline $$...$$ block,
+  // even when the chunk offset crosses the 1024-char cut threshold right at that internal blank line.
+  const prefix = 'Intro paragraph. '.repeat(36); // ~612 chars (< 1024, so no split before the formula)
+  const preBlankEquations = Array.from({ length: 16 }, (_, idx) => `x_{${idx}} &= \\alpha_{${idx}} + \\beta_{${idx}} + \\gamma_{${idx}} \\\\`).join('\n');
+  const mathWithBlankLine = [
+    '$$\\begin{aligned}',
+    preBlankEquations, // pushes chunk length > 1150 chars right before the internal blank line
+    '',
+    'y_1 &= c + d',
+    '\\end{aligned}$$',
+  ].join('\n');
+  const midProse = 'Middle explanation paragraph after formula. '.repeat(10);
+  const suffix = 'Trailing explanation section. '.repeat(45);
+  const full = `${prefix}\n\n${mathWithBlankLine}\n\n${midProse}\n\n${suffix}`;
+  assert.ok(full.length >= 2048);
+  const chunks = splitReply(full);
+  assert.ok(chunks.length >= 2);
+  assert.ok(chunks[0].startsWith('Intro paragraph.'));
+  assert.ok(chunks[0].includes('$$\\begin{aligned}'));
+  assert.ok(chunks[0].includes('\\end{aligned}$$'));
+  // Multiple inline `$$a$$ and $$b$$` on a single line remain inline math, not a single display fence.
+  const dualInline = prepareMathMarkup('Values $$a_1$$ and $$b_2$$ hold.');
+  assert.equal(dualInline.includes('```math'), false);
+  const dualBlocks = parseMarkdown('Values $$a_1$$ and $$b_2$$ hold.');
+  const mathSpans = dualBlocks[0].spans.filter((s) => s.inlineMath === true);
+  assert.deepEqual(mathSpans.map((s) => s.text), ['a_1', 'b_2']);
+});
+
+test('InlineMathCache state machine protects retained on-screen formulas and evicts unretained LRU entries', () => {
+  assert.equal(argbHexToCssColor('#1F1F1F'), '#1F1F1F');
+  assert.equal(argbHexToCssColor('#80000000'), 'rgba(0,0,0,0.502)');
+
+  const disposed = [];
+  const cache = new InlineMathCache(16, (img) => disposed.push(img));
+
+  assert.equal(cache.request(' \\alpha_1 ', '#1F1F1F', 16, false), true);
+  // Duplicate request before drain does not double-enqueue.
+  assert.equal(cache.request('\\alpha_1', '#1F1F1F', 16.05, false), false);
+
+  const req = cache.nextPending();
+  assert.ok(req);
+  assert.equal(req.tex, '\\alpha_1');
+  assert.equal(cache.hasPending(), false);
+
+  cache.retain([req.key]);
+  const rev1 = cache.resolveReady(req.key, 'pm-alpha', 34, 20);
+  assert.equal(rev1, 1);
+  assert.equal(cache.peek(req.key)?.status, 'ready');
+  assert.equal(cache.peek(req.key)?.image, 'pm-alpha');
+
+  // Fill beyond maxKept (16); retained entry `req.key` must survive while older unretained entries evict.
+  for (let i = 0; i < 20; i++) {
+    cache.request(`x_${i}`, '#1F1F1F', 16, false);
+    const next = cache.nextPending();
+    assert.ok(next);
+    cache.resolveReady(next.key, `pm-${i}`, 20, 16);
+  }
+  assert.equal(cache.peek(req.key)?.image, 'pm-alpha');
+  assert.equal(disposed.includes('pm-alpha'), false);
+  assert.ok(disposed.length >= 5);
+
+  cache.release([req.key]);
+
+  // Transient snapshot failures (`isParseError: false`) re-queue on subsequent request,
+  // whereas KaTeX syntax errors (`isParseError: true`) stay cached without re-queueing.
+  assert.equal(cache.request('y_1', '#1F1F1F', 16, false), true);
+  const transientReq = cache.nextPending();
+  assert.ok(transientReq);
+  cache.resolveFailed(transientReq.key, -1, false);
+  assert.equal(cache.request('y_1', '#1F1F1F', 16, false), true);
+  assert.ok(cache.nextPending());
+
+  assert.equal(cache.request('\\badcmd', '#1F1F1F', 16, false), true);
+  const syntaxReq = cache.nextPending();
+  assert.ok(syntaxReq);
+  cache.resolveFailed(syntaxReq.key, 0, true);
+  assert.equal(cache.request('\\badcmd', '#1F1F1F', 16, false), false);
+
+  // Teardown recovery: a claimed in-flight request requeues if still retained, or clears if unretained.
+  assert.equal(cache.request('z_{retained}', '#1F1F1F', 16, false), true);
+  const inFlightRetained = cache.nextPending();
+  assert.ok(inFlightRetained);
+  cache.retain([inFlightRetained.key]);
+  assert.equal(cache.requeueInFlight(inFlightRetained), true);
+  assert.equal(cache.hasPending(), true);
+  const reclaimed = cache.nextPending();
+  assert.equal(reclaimed?.key, inFlightRetained.key);
+  cache.resolveReady(inFlightRetained.key, 'pm-z', 22, 16);
+  cache.release([inFlightRetained.key]);
+
+  assert.equal(cache.request('z_{dropped}', '#1F1F1F', 16, false), true);
+  const inFlightDropped = cache.nextPending();
+  assert.ok(inFlightDropped);
+  assert.equal(cache.requeueInFlight(inFlightDropped), false);
+  assert.equal(cache.peek(inFlightDropped.key), undefined);
+  // Subsequent request for the dropped key can enqueue fresh instead of being stranded in `pending`.
+  assert.equal(cache.request('z_{dropped}', '#1F1F1F', 16, false), true);
+  assert.ok(cache.nextPending());
+
+  // Retained transient failure heals to ready via bounded `requeueForRetry` and `retryRetainedTransientFailures`
+  // without requiring `request()` (i.e. without changing MarkdownText props).
+  assert.equal(cache.request('w_1', '#1F1F1F', 16, false), true);
+  const retainedTransient = cache.nextPending();
+  assert.ok(retainedTransient);
+  cache.retain([retainedTransient.key]);
+  cache.resolveFailed(retainedTransient.key, -1, false);
+  assert.equal(cache.peek(retainedTransient.key)?.status, 'failed');
+
+  assert.equal(cache.requeueForRetry(retainedTransient), true);
+  assert.equal(cache.peek(retainedTransient.key)?.status, 'pending');
+  const retry1 = cache.nextPending();
+  assert.ok(retry1);
+  assert.equal(retry1.attempts, 1);
+  cache.resolveFailed(retry1.key, -1, false);
+
+  // Foreground recovery resets attempts and transitions failed -> pending -> ready.
+  assert.equal(cache.retryRetainedTransientFailures(), true);
+  const fgRetry = cache.nextPending();
+  assert.ok(fgRetry);
+  assert.equal(fgRetry.attempts, 0);
+  cache.resolveReady(fgRetry.key, 'pm-w1', 28, 18);
+  assert.equal(cache.peek(fgRetry.key)?.status, 'ready');
+  assert.equal(cache.peek(fgRetry.key)?.image, 'pm-w1');
+  cache.release([fgRetry.key]);
+});
