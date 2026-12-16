@@ -3377,6 +3377,7 @@ struct Index {
         searchEntryId: '',
         palette: this.palette(),
         strings: this.strings(),
+        splitDetail: true,
         showBackButton: false,
         showPanelButton: !this.showsSplitWorkbenchToggle(),
         swarmPanelOpen: this.isSwarmPanelOpen(),

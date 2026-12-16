@@ -84,6 +84,7 @@ import { ThemeBackgroundLayer } from './ThemeBackgroundLayer';
 import { UsageFormat } from './UsageFormat';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 
+const TRAY_PADDING_VP: number = 8;
 const KEYCODE_TAB = 2049;
 const KEYCODE_ENTER = 2054;
 
@@ -96,6 +97,7 @@ interface SuggestionTouch {
 
 @Component
 export struct ComposerBar {
+  @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   editor: TextAreaController = new TextAreaController();
   @Prop session: SessionSummary;
@@ -1264,7 +1266,7 @@ export struct ComposerBar {
         }
       }
       .width('100%')
-      .padding({ left: 8, right: 8, bottom: 2 })
+      .padding({ left: TRAY_PADDING_VP, right: TRAY_PADDING_VP, bottom: 2 })
       .borderRadius(30)
       .backgroundColor(this.palette.tray)
       .onAreaChange((_old: Area, next: Area): void => {
@@ -1273,7 +1275,11 @@ export struct ComposerBar {
       });
     }
     .width('100%')
-    .padding({ bottom: this.bottomInset })
+    .padding({
+      left: Math.max(0, this.cardInset - TRAY_PADDING_VP),
+      right: Math.max(0, this.cardInset - TRAY_PADDING_VP),
+      bottom: this.bottomInset,
+    })
     .backgroundColor(this.palette.app);
   }
 
