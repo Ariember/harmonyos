@@ -3213,6 +3213,10 @@ struct SettingsCardRow {
   @Prop textSizeIndex: number = 2;
   onTap: () => void = () => {};
 
+  private titleMaxWidth(): string {
+    return this.value.length <= 8 ? '58%' : '48%';
+  }
+
   build() {
     Row({ space: 12 }) {
       Stack() {
@@ -3222,36 +3226,80 @@ struct SettingsCardRow {
           tint: this.iconTint.length > 0 ? this.iconTint : this.palette.iconInk,
         });
       }
-      .width(24);
-      Column({ space: 2 }) {
+      .width(24)
+      .flexShrink(0);
+      if (this.value.length > 0 && this.subtitle.length === 0) {
         Text(this.title)
           .fontSize(scaledFont(16, this.textSizeIndex))
           .fontColor(this.palette.ink)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (this.subtitle.length > 0) {
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: this.titleMaxWidth() })
+          .flexShrink(0);
+        Text(this.value)
+          .fontSize(scaledFont(14, this.textSizeIndex))
+          .fontColor(this.palette.ink2)
+          .maxLines(1)
+          .wordBreak(WordBreak.BREAK_ALL)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textAlign(TextAlign.End)
+          .layoutWeight(1);
+      } else if (this.value.length > 0) {
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(scaledFont(16, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '100%' });
           Text(this.subtitle)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .lineHeight(scaledFont(17, this.textSizeIndex))
             .fontColor(this.palette.ink3)
             .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis });
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .constraintSize({ maxWidth: '100%' });
         }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1);
-      if (this.value.length > 0) {
+        .alignItems(HorizontalAlign.Start)
+        .constraintSize({ maxWidth: this.titleMaxWidth() })
+        .flexShrink(0);
         Text(this.value)
           .fontSize(scaledFont(14, this.textSizeIndex))
           .fontColor(this.palette.ink2)
           .maxLines(1)
+          .wordBreak(WordBreak.BREAK_ALL)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: '40%' });
+          .textAlign(TextAlign.End)
+          .layoutWeight(1);
+      } else {
+        Column({ space: 2 }) {
+          Text(this.title)
+            .fontSize(scaledFont(16, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+          if (this.subtitle.length > 0) {
+            Text(this.subtitle)
+              .fontSize(scaledFont(12.5, this.textSizeIndex))
+              .lineHeight(scaledFont(17, this.textSizeIndex))
+              .fontColor(this.palette.ink3)
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1);
       }
       if (this.tail === 'chevron') {
-        KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
+        Stack() {
+          KettuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.faint });
+        }
+        .flexShrink(0);
       } else if (this.tail === 'external') {
-        KettuIcon({ icon: 'external', iconSize: 14, tint: this.palette.faint });
+        Stack() {
+          KettuIcon({ icon: 'external', iconSize: 14, tint: this.palette.faint });
+        }
+        .flexShrink(0);
       }
     }
     .width('100%')
