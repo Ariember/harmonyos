@@ -10,6 +10,7 @@
 // - Device-local input preferences (Return-to-send & RunningSendMode Queue vs Send now / steer)
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
+import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
   activeSpeed,
@@ -1320,7 +1321,7 @@ export struct ComposerBar {
 
   @Builder
   private ModelChip() {
-    Row({ space: 4 }) {
+    Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(4) } }) {
       OnlineMark({
         agentId: this.session.agentId,
         agentName: this.session.agentName,
@@ -1328,7 +1329,7 @@ export struct ComposerBar {
         online: this.online,
         isDark: this.isDark,
         cardColor: this.palette.card,
-      });
+      }).flexShrink(0);
       if (this.activeProvider !== null && this.activeProviderName.length > 0) {
         Text(this.activeProviderName)
           .fontSize(11.5)
@@ -1368,9 +1369,9 @@ export struct ComposerBar {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
       }
-      KettuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
+      KettuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
     }
-    .constraintSize({ minHeight: 34, maxWidth: '100%' })
+    .width('auto').height(34)
     .padding({ left: 4, right: 4 })
     .borderRadius(10)
     .clip(true)
