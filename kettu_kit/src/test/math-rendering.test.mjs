@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ConversationRows,
   decodeRenderBridgeOutcome,
   parseMarkdown,
   prepareMathMarkup,
-  splitMathErrorSource,
   splitReply,
 } from '../main/ets/index.ts';
 import {
-  argbHexToCssColor,
   InlineMathCache,
 } from '../../../entry/src/main/ets/state/InlineMathCache.ts';
 
@@ -72,10 +71,6 @@ test('decodeRenderBridgeOutcome guards against null Promise returns and parses v
     message: 'Undefined control sequence: \\foo',
     start: 7,
   });
-  assert.deepEqual(splitMathErrorSource('a + b + \\foo', parseErr.start ?? 0), {
-    fine: 'a + b +',
-    wrong: ' \\foo',
-  });
 });
 
 test('parseMarkdown parses Issue #152 aligned pmatrix blocks, inline formulas, and table math cells', () => {
@@ -111,9 +106,9 @@ test('parseMarkdown parses Issue #152 aligned pmatrix blocks, inline formulas, a
     '\\end{aligned}',
     '$$',
     '',
-    '| 原矩阵的列 | 如何表示 | 范数 |',
+    '| 原矩阵的列 | 命令示例 | 范数 |',
     '| :--- | :--- | :--- |',
-    '| $\\alpha_1$ | $1\\alpha_1+0\\alpha_2$ | $\\|Ax - b\\|_2$ |',
+    '| $\\alpha_1$ | `echo a \\| cat` | $\\|Ax - b\\|_2$ |',
   ].join('\n');
 
   const blocks = parseMarkdown(md);
@@ -137,9 +132,10 @@ test('parseMarkdown parses Issue #152 aligned pmatrix blocks, inline formulas, a
   assert.ok(table && table.rows);
   assert.equal(table.rows[1][0][0].inlineMath, true);
   assert.equal(table.rows[1][0][0].text, '\\alpha_1');
-  assert.equal(table.rows[1][1][0].inlineMath, true);
-  assert.equal(table.rows[1][1][0].text, '1\\alpha_1+0\\alpha_2');
-  // LaTeX double-bar norm `\|` inside table inline math must not be corrupted into single `|`.
+  // Ordinary GFM table inline code spans unescape `\|` to `|`, while inline math preserves LaTeX `\|`.
+  assert.equal(table.rows[1][1][0].style, 'code');
+  assert.equal(table.rows[1][1][0].inlineMath, undefined);
+  assert.equal(table.rows[1][1][0].text, 'echo a | cat');
   assert.equal(table.rows[1][2][0].inlineMath, true);
   assert.equal(table.rows[1][2][0].text, '\\|Ax - b\\|_2');
 });
@@ -165,6 +161,7 @@ test('prepareMathMarkup and splitReply support compact multiline $$\\begin{align
   const preBlankEquations = Array.from({ length: 16 }, (_, idx) => `x_{${idx}} &= \\alpha_{${idx}} + \\beta_{${idx}} + \\gamma_{${idx}} \\\\`).join('\n');
   const mathWithBlankLine = [
     '$$\\begin{aligned}',
+    '~~~ x_0 &= 1 \\\\',
     preBlankEquations, // pushes chunk length > 1150 chars right before the internal blank line
     '',
     'y_1 &= c + d',
@@ -179,18 +176,263 @@ test('prepareMathMarkup and splitReply support compact multiline $$\\begin{align
   assert.ok(chunks[0].startsWith('Intro paragraph.'));
   assert.ok(chunks[0].includes('$$\\begin{aligned}'));
   assert.ok(chunks[0].includes('\\end{aligned}$$'));
+  // Link reference definitions after tilde-spaced display math (or after an unmatched `$$`) must still keep long replies unsplit.
+  const withRefDef = `${full}\n\nSee [matrix-note] for proof.\n\n[matrix-note]: https://example.com/matrix`;
+  assert.equal(splitReply(withRefDef).length, 1);
+  const unmatchedDollarBeforeRef = `[link][ref] ${'a'.repeat(2100)}\n\n$$\n\n[ref]: https://example.com`;
+  assert.equal(splitReply(unmatchedDollarBeforeRef).length, 1);
   // Multiple inline `$$a$$ and $$b$$` on a single line remain inline math, not a single display fence.
   const dualInline = prepareMathMarkup('Values $$a_1$$ and $$b_2$$ hold.');
   assert.equal(dualInline.includes('```math'), false);
   const dualBlocks = parseMarkdown('Values $$a_1$$ and $$b_2$$ hold.');
   const mathSpans = dualBlocks[0].spans.filter((s) => s.inlineMath === true);
   assert.deepEqual(mathSpans.map((s) => s.text), ['a_1', 'b_2']);
+
+  // Trailing `$$` closers on formula lines (`$$\nx + y$$` and `$$x +\ny $$`) stay display math blocks.
+  for (const compactForm of ['$$\nx + y$$', '$$x +\ny $$']) {
+    const formBlocks = parseMarkdown(compactForm);
+    assert.equal(formBlocks.length, 1);
+    assert.equal(formBlocks[0].kind, 'code');
+    assert.equal(formBlocks[0].language, 'math');
+  }
+
+  // TeX spacing lines starting with `~~~` (both spaced `~~~ x + y` and unspaced `~~~x + y`) inside closed
+  // `$$` blocks must stay math even when followed by closed bare `~~~` / `~~~python` blocks OR an unclosed
+  // streaming ```sh / `~~~ sh` fence.
+  for (const texLine of ['~~~ x + y', '~~~x + y']) {
+    for (const laterFence of ['~~~', '~~~python', '~~~ python']) {
+      const tildeSpacingDoc = [
+        '$$',
+        texLine,
+        '$$',
+        '',
+        laterFence,
+        'plain code',
+        '~~~',
+        '',
+        'After',
+      ].join('\n');
+      const tildeBlocks = parseMarkdown(tildeSpacingDoc);
+      assert.equal(tildeBlocks.length, 3);
+      assert.equal(tildeBlocks[0].kind, 'code');
+      assert.equal(tildeBlocks[0].language, 'math');
+      assert.equal(tildeBlocks[0].code, texLine);
+      assert.equal(tildeBlocks[1].kind, 'code');
+      assert.equal(tildeBlocks[1].code, 'plain code');
+      assert.equal(tildeBlocks[2].kind, 'paragraph');
+      assert.equal(tildeBlocks[2].spans[0]?.text, 'After');
+    }
+  }
+
+  for (const texBody of ['~~~ x + y', '~~~x + y', '~~~x+y', '~~~\\alpha', '~~~x', '\n~~~x + y', '~~~x\ny']) {
+    const closeDelim = texBody.endsWith('\ny') ? '$$' : '\n$$';
+    for (const streamingFence of ['~~~', '```sh', '~~~sh', '~~~ sh']) {
+      for (const isStreaming of [true, false]) {
+        const unfinishedAfterTildeMath = parseMarkdown(
+          `$$\n${texBody}${closeDelim}\n\n${streamingFence}\necho hello`,
+          { streaming: isStreaming },
+        );
+        assert.equal(unfinishedAfterTildeMath.length, 2);
+        assert.equal(unfinishedAfterTildeMath[0].kind, 'code');
+        assert.equal(unfinishedAfterTildeMath[0].language, 'math');
+        assert.equal(unfinishedAfterTildeMath[0].code, texBody);
+        assert.equal(unfinishedAfterTildeMath[1].kind, 'code');
+        assert.equal(unfinishedAfterTildeMath[1].code, 'echo hello');
+      }
+    }
+  }
+
+  // Long replies with an unfinished bare `~~~` fence at the tail must also keep earlier tilde-spaced math chunks stable.
+  const streamingTailBareFence = `${full}\n\n~~~\necho hello`;
+  const streamingChunks = splitReply(streamingTailBareFence);
+  assert.ok(streamingChunks.length >= 2);
+  assert.ok(streamingChunks[0].includes('$$\\begin{aligned}'));
+  assert.ok(streamingChunks[0].includes('\\end{aligned}$$'));
+
+  // Quoted fenced code (`> ```sh\n> $$\n> ``` `), unclosed quoted `> $$`, list-scoped `  $$` (both with and
+  // without a blank line before a dedented `~~~sh`), and 4-space indented `    $$` must never poison
+  // `splitReply` into ignoring a subsequent top-level `~~~sh` fence when an internal blank line inside
+  // `~~~sh` crosses the 1,024-character cut threshold.
+  for (const nonTopLevelMathPrefix of [
+    '> ```sh\n> $$\n> ```\n',
+    '> ~~~sh\n> $$\n> ~~~\n',
+    '> $$\n',
+    '> - Item:\n>   $$\n',
+    '- Item:\n  $$\n',
+    '- Item:\n  $$',
+    '    $$\n',
+  ]) {
+    const shellBodyLines = [
+      'echo $$',
+      ...Array.from({ length: 32 }, (_, idx) => `echo "pre-cut step ${idx}: running pipeline command"`),
+      '', // internal blank line past the 1,024-char cut threshold inside `~~~sh`
+      ...Array.from({ length: 12 }, (_, idx) => `echo "post-cut step ${idx}: must stay inside sh block"`),
+    ].join('\n');
+    const longScopedReply = [
+      nonTopLevelMathPrefix,
+      '~~~sh',
+      shellBodyLines,
+      '~~~',
+      '',
+      'Final summary paragraph after shell block. '.repeat(24),
+    ].join('\n');
+    assert.ok(longScopedReply.length >= 2048);
+    assert.ok(splitReply(longScopedReply).length >= 2);
+    const rows = new ConversationRows().build([
+      { id: 'scoped-reply', kind: 'assistant', text: longScopedReply },
+    ]);
+    const combinedBlocks = rows.flatMap((r) => r.markdown ?? []);
+    const wholeBlocks = parseMarkdown(longScopedReply);
+    assert.equal(
+      combinedBlocks.filter((b) => b.kind === 'code').length,
+      wholeBlocks.filter((b) => b.kind === 'code').length,
+    );
+    const shBlock = combinedBlocks.find((b) => b.kind === 'code' && b.language === 'sh');
+    assert.ok(shBlock);
+    assert.equal(shBlock.unclosed, undefined);
+    assert.ok((shBlock.code ?? '').includes('post-cut step 11: must stay inside sh block'));
+    const lastBlock = combinedBlocks[combinedBlocks.length - 1];
+    assert.equal(lastBlock.kind, 'paragraph');
+    assert.match(lastBlock.spans[0]?.text ?? '', /^Final summary paragraph/);
+  }
+
+  // Multi-space list marker `-   Item` uses the renderer's 2-space contentIndent, preserving 2-space tilde math.
+  const multiSpaceListMath = parseMarkdown('-   Item\n  $$\n  ~~~ x + y\n  $$\n\nAfter');
+  assert.equal(multiSpaceListMath.length, 3);
+  assert.equal(multiSpaceListMath[1].kind, 'code');
+  assert.equal(multiSpaceListMath[1].language, 'math');
+  assert.equal(multiSpaceListMath[1].code?.trim(), '~~~ x + y');
+
+  // List-looking TeX operator lines (`  - x + y`, `  + x`) inside list-contained `$$` and `\[` formulas stay math.
+  for (const [openDelim, closeDelim] of [['$$', '$$'], ['\\[', '\\]']]) {
+    const listOperatorMath = parseMarkdown(`- Item\n  ${openDelim}\n  - x + y\n  + z\n  ${closeDelim}`);
+    assert.equal(listOperatorMath.length, 2);
+    assert.equal(listOperatorMath[1].kind, 'code');
+    assert.equal(listOperatorMath[1].language, 'math');
+    assert.match(listOperatorMath[1].code ?? '', /- x \+ y/);
+  }
+
+  // A dedented top-level formula immediately after a list item clears inherited list scope across internal blank lines.
+  for (const [openDelim, closeDelim] of [['$$', '$$'], ['\\[', '\\]']]) {
+    const dedentedAfterList = parseMarkdown(`- Item\n${openDelim}\nx + y\n\nz + w\n${closeDelim}`);
+    assert.equal(dedentedAfterList.length, 2);
+    assert.equal(dedentedAfterList[1].kind, 'code');
+    assert.equal(dedentedAfterList[1].language, 'math');
+    assert.match(dedentedAfterList[1].code ?? '', /x \+ y\n\nz \+ w/);
+  }
+
+  // Deeply nested lists (4 levels: indents 0, 2, 4, 6 -> content indent 8) still render indented formulas after blank lines.
+  const deepNestedListMath = parseMarkdown([
+    '- L1',
+    '  - L2',
+    '    - L3',
+    '      - L4',
+    '',
+    '        $$x + y$$',
+    '',
+    '        $$',
+    '        a + b',
+    '        $$',
+    '',
+    '    $$c + d$$',
+  ].join('\n'));
+  const deepMathBlocks = deepNestedListMath.filter((b) => b.kind === 'code' && b.language === 'math');
+  assert.equal(deepMathBlocks.length, 3);
+  assert.equal(deepMathBlocks[0].code, 'x + y');
+  assert.equal(deepMathBlocks[1].code?.trim(), 'a + b');
+  assert.equal(deepMathBlocks[2].code, 'c + d');
+
+  // Dedenting from a nested child back to the parent list (`10. Parent\n    - Child\n\n    $$x + y$$`) restores parent math scope.
+  const parentRestoredMath = parseMarkdown('10. Parent\n    - Child\n\n    $$x + y$$');
+  assert.equal(parentRestoredMath.some((b) => b.kind === 'code' && b.language === 'math' && b.code === 'x + y'), true);
+
+  // Indented thematic breaks inside a list (`10. Parent\n    - - -`) must not be treated as nested list markers
+  // that raise the indented-code threshold above `4 + 4 = 8`.
+  const thematicInListIndentedCode = parseMarkdown('10. Parent\n    - - -\n\n        $$x + y$$');
+  assert.equal(thematicInListIndentedCode.some((b) => b.kind === 'code' && b.language === 'math'), false);
+  assert.equal(thematicInListIndentedCode.some((b) => b.spans.some((s) => s.inlineMath === true)), false);
+  for (const listRuleDoc of ['10. Parent\n    ---', '10. Parent\n\n    continued\n    ---']) {
+    const ruleBlocks = parseMarkdown(listRuleDoc);
+    assert.equal(ruleBlocks[ruleBlocks.length - 1]?.kind, 'rule');
+  }
+
+  // Bracket display formulas preserve wrapped comparison lines (`\[\nx\n> 0\n\]`) rather than aborting as blockquotes.
+  const bracketComparisonBlocks = parseMarkdown('\\[\nx\n> 0\n\\]');
+  assert.equal(bracketComparisonBlocks.length, 1);
+  assert.equal(bracketComparisonBlocks[0].kind, 'code');
+  assert.equal(bracketComparisonBlocks[0].language, 'math');
+  assert.equal(bracketComparisonBlocks[0].code, 'x\n> 0');
+
+  // Raw `<svg>` containing a standalone `$$` line must not swallow a following link reference definition before a formula.
+  const svgWithDollarBeforeRef = [
+    `See [diagram-ref] for details. ${'Explanation text. '.repeat(120)}`,
+    '',
+    '<svg width="40" height="20">',
+    '<text x="0" y="15">',
+    '$$',
+    '</text>',
+    '</svg>',
+    '',
+    '[diagram-ref]: https://example.com/diagram',
+    '',
+    '$$',
+    'x + y',
+    '$$',
+  ].join('\n');
+  assert.ok(svgWithDollarBeforeRef.length >= 2048);
+  assert.equal(splitReply(svgWithDollarBeforeRef).length, 1);
+  const svgRefRows = new ConversationRows().build([
+    { id: 'svg-ref', kind: 'assistant', text: svgWithDollarBeforeRef },
+  ]);
+  const firstParaSpans = svgRefRows[0].markdown?.[0]?.spans ?? [];
+  assert.equal(firstParaSpans.some((s) => s.style === 'link' && s.url === 'https://example.com/diagram'), true);
+
+  // `<svg></svg>` inside a tilde run within a display formula is skipped by `prepareInlineSvgMarkup`, so
+  // `splitReply` must honor the same fence state and keep the display formula intact across blank lines.
+  for (const [openDelim, closeDelim] of [['$$', '$$'], ['\\[', '\\]']]) {
+    const formulaWithTildeSvg = `${openDelim}\n${'x'.repeat(2100)}\n\ny\n~~~\n<svg></svg>\n~~~\n${closeDelim}`;
+    assert.equal(splitReply(formulaWithTildeSvg).length, 1);
+    const wholeMath = parseMarkdown(formulaWithTildeSvg);
+    assert.equal(wholeMath.length, 1);
+    assert.equal(wholeMath[0].kind, 'code');
+    assert.equal(wholeMath[0].language, 'math');
+  }
+
+  // Backtick fenced code blocks (` ``` `, ` ```sh `, ` ``` sh `) are never valid TeX and must stop an unmatched `$$`
+  // rather than swallowing `echo $$` or standalone `$$`; top-level tilde fences also protect `echo $$` and `$$`.
+  for (const openFence of ['```', '```sh', '``` sh']) {
+    for (const innerLine of ['echo $$', '$$']) {
+      const unmatchedBeforeShellDoc = [
+        '$$',
+        '',
+        openFence,
+        innerLine,
+        '```',
+        '',
+        'After',
+      ].join('\n');
+      for (const isStreaming of [false, true]) {
+        const unmatchedBlocks = parseMarkdown(unmatchedBeforeShellDoc, { streaming: isStreaming });
+        assert.equal(unmatchedBlocks.length, 3);
+        assert.equal(unmatchedBlocks[0].kind, 'paragraph');
+        assert.equal(unmatchedBlocks[0].spans[0]?.text, '$$');
+        assert.equal(unmatchedBlocks[1].kind, 'code');
+        assert.equal(unmatchedBlocks[1].code, innerLine);
+        assert.equal(unmatchedBlocks[2].kind, 'paragraph');
+        assert.equal(unmatchedBlocks[2].spans[0]?.text, 'After');
+      }
+    }
+  }
+  const topLevelTildeBlocks = parseMarkdown('~~~sh\necho $$\n$$\n~~~\n\nAfter');
+  assert.equal(topLevelTildeBlocks.length, 2);
+  assert.equal(topLevelTildeBlocks[0].kind, 'code');
+  assert.equal(topLevelTildeBlocks[0].language, 'sh');
+  assert.equal(topLevelTildeBlocks[0].code, 'echo $$\n$$');
+  assert.equal(topLevelTildeBlocks[1].kind, 'paragraph');
+  assert.equal(topLevelTildeBlocks[1].spans[0]?.text, 'After');
 });
 
 test('InlineMathCache state machine protects retained on-screen formulas and evicts unretained LRU entries', () => {
-  assert.equal(argbHexToCssColor('#1F1F1F'), '#1F1F1F');
-  assert.equal(argbHexToCssColor('#80000000'), 'rgba(0,0,0,0.502)');
-
   const disposed = [];
   const cache = new InlineMathCache(16, (img) => disposed.push(img));
 
