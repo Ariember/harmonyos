@@ -683,6 +683,71 @@ export interface InlineMathPadding {
   totalHeight: number;
 }
 
+export interface RenderBridgeOutcome {
+  ok: boolean;
+  width?: number;
+  height?: number;
+  baseline?: number;
+  title?: string;
+  message?: string;
+  start?: number;
+}
+
+/**
+ * Safely decodes a JSON outcome payload returned by the sandboxed ArkWeb renderer (`render.js`).
+ * Guards against `"null"`, empty strings, double-encoded JSON strings, and non-object primitives so
+ * callers never crash with `Cannot read property ok of null` when a WebView bridge call fails.
+ */
+export function decodeRenderBridgeOutcome(
+  raw: string,
+  fallbackMessage: string = 'Invalid renderer response',
+): RenderBridgeOutcome {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed === 'null' || trimmed === 'undefined') {
+    return { ok: false, message: fallbackMessage, start: -1 };
+  }
+  try {
+    let parsed: Object = JSON.parse(trimmed) as Object;
+    if (typeof parsed === 'string') {
+      const inner = (parsed as string).trim();
+      if (inner.length === 0 || inner === 'null' || inner === 'undefined') {
+        return { ok: false, message: fallbackMessage, start: -1 };
+      }
+      parsed = JSON.parse(inner) as Object;
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, message: fallbackMessage, start: -1 };
+    }
+    const rec = parsed as Record<string, Object>;
+    const okVal = rec['ok'];
+    if (typeof okVal !== 'boolean') {
+      return { ok: false, message: fallbackMessage, start: -1 };
+    }
+    const outcome: RenderBridgeOutcome = { ok: okVal };
+    if (typeof rec['width'] === 'number' && Number.isFinite(rec['width'] as number)) {
+      outcome.width = rec['width'] as number;
+    }
+    if (typeof rec['height'] === 'number' && Number.isFinite(rec['height'] as number)) {
+      outcome.height = rec['height'] as number;
+    }
+    if (typeof rec['baseline'] === 'number' && Number.isFinite(rec['baseline'] as number)) {
+      outcome.baseline = rec['baseline'] as number;
+    }
+    if (typeof rec['title'] === 'string') {
+      outcome.title = rec['title'] as string;
+    }
+    if (typeof rec['message'] === 'string') {
+      outcome.message = rec['message'] as string;
+    }
+    if (typeof rec['start'] === 'number' && Number.isFinite(rec['start'] as number)) {
+      outcome.start = rec['start'] as number;
+    }
+    return outcome;
+  } catch {
+    return { ok: false, message: fallbackMessage, start: -1 };
+  }
+}
+
 function mathIndentWidth(line: string): number {
   let width = 0;
   for (let i = 0; i < line.length; i++) {
@@ -1007,6 +1072,62 @@ function rewriteInlineMathLine(line: string): string {
   return out;
 }
 
+/** Checks whether a single line opens a multiline `$$` display math block without closing on the same line. */
+export function opensMultilineDollarMath(line: string): boolean {
+  const q = skipQuotePrefix(line);
+  const trimmed = line.slice(q.end).trim();
+  if (!trimmed.startsWith('$$')) return false;
+  return findClosingDoubleDollar(trimmed, 2) < 0;
+}
+
+/** Checks whether a line closes a multiline `$$` display math block with no trailing non-whitespace content. */
+export function closesMultilineDollarMath(line: string): boolean {
+  const q = skipQuotePrefix(line);
+  const seg = line.slice(q.end);
+  const closePos = findClosingDoubleDollar(seg, 0);
+  if (closePos < 0) return false;
+  return seg.slice(closePos + 2).trim().length === 0;
+}
+
+function matchMultilineDollarMathBlock(
+  lines: string[],
+  startIndex: number,
+  trimmedFirstRest: string,
+  quoteDepth: number,
+): BracketBlockMatch | null {
+  if (!trimmedFirstRest.startsWith('$$') || findClosingDoubleDollar(trimmedFirstRest, 2) >= 0) {
+    return null;
+  }
+  const bodyLines: string[] = [];
+  const firstTrailing = trimmedFirstRest.slice(2).trim();
+  if (firstTrailing.length > 0) {
+    bodyLines.push(firstTrailing);
+  }
+  for (let j = startIndex + 1; j < lines.length; j++) {
+    if (openingMathFence(lines[j]) !== null) {
+      return null;
+    }
+    const cq = skipQuotePrefix(lines[j]);
+    if (cq.depth !== quoteDepth) {
+      return null;
+    }
+    const seg = stripQuoteDepth(lines[j], quoteDepth);
+    const closePos = findClosingDoubleDollar(seg, 0);
+    if (closePos >= 0) {
+      if (seg.slice(closePos + 2).trim().length > 0) {
+        return null;
+      }
+      const before = seg.slice(0, closePos);
+      if (before.trim().length > 0) {
+        bodyLines.push(before);
+      }
+      return { bodyLines, endIndex: j };
+    }
+    bodyLines.push(seg);
+  }
+  return null;
+}
+
 /** 判断单行是否开启了未在同行闭合的多行 `\[` 块级公式（供长文本分段器保护）。 */
 export function opensMultilineBracketMath(line: string): boolean {
   const q = skipQuotePrefix(line);
@@ -1074,36 +1195,21 @@ export function prepareMathMarkup(markdown: string, streaming: boolean = false):
     const trimmedRest = rest.trim();
     const listIndentPrefix = q.depth === 0 && inList && !isMathListItemLine(line) ? line.slice(0, q.end) : '';
 
-    // 1. 多行块级 `$$`
-    if (trimmedRest === '$$') {
-      let closeIdx = -1;
-      for (let j = i + 1; j < lines.length; j++) {
-        const cq = skipQuotePrefix(lines[j]);
-        if (cq.depth === q.depth && lines[j].slice(cq.end).trim() === '$$') {
-          closeIdx = j;
-          break;
-        }
-      }
-      if (closeIdx < 0) {
-        out.push(line);
-        i++;
-        continue;
-      }
-      const bodyLines: string[] = [];
-      for (let k = i + 1; k < closeIdx; k++) {
-        bodyLines.push(stripQuoteDepth(lines[k], q.depth));
-      }
-      const body = bodyLines.join('\n').trim();
+    // 1. Multiline `$$ ... $$` display math (supports both standalone `$$` fence lines and `$$\begin{...}` / `\end{...}$$`).
+    const dollarBlock = matchMultilineDollarMathBlock(lines, i, trimmedRest, q.depth);
+    if (dollarBlock !== null) {
+      const body = dollarBlock.bodyLines.join('\n').trim();
       if (body.length === 0) {
-        for (let k = i; k <= closeIdx; k++) out.push(lines[k]);
+        for (let k = i; k <= dollarBlock.endIndex; k++) out.push(lines[k]);
       } else {
         out.push(`${listIndentPrefix}\`\`\`math`);
-        for (let k = 0; k < bodyLines.length; k++) {
-          out.push(listIndentPrefix.length > 0 ? `${listIndentPrefix}${bodyLines[k]}` : bodyLines[k]);
+        for (let k = 0; k < dollarBlock.bodyLines.length; k++) {
+          const item = dollarBlock.bodyLines[k];
+          out.push(listIndentPrefix.length > 0 ? `${listIndentPrefix}${item}` : item);
         }
         out.push(`${listIndentPrefix}\`\`\``);
       }
-      i = closeIdx + 1;
+      i = dollarBlock.endIndex + 1;
       blankBefore = false;
       continue;
     }

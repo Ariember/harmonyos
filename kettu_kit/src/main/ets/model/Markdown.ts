@@ -7,8 +7,10 @@ import {
 } from './MarkdownLinks';
 import {
   closesMultilineBracketMath,
+  closesMultilineDollarMath,
   INLINE_MATH_SENTINEL,
   opensMultilineBracketMath,
+  opensMultilineDollarMath,
   parseGitHubAlertMarker,
   prepareInlineSvgMarkup,
   prepareMathMarkup,
@@ -800,9 +802,38 @@ function sanitizeBlockLines(rawLines: string[], allowTrailingIncomplete: boolean
   return cleaned;
 }
 
+function unescapeTablePipesOutsideCode(cell: string): string {
+  if (!cell.includes('\\|')) return cell;
+  let out = '';
+  let i = 0;
+  while (i < cell.length) {
+    if (cell[i] === '`') {
+      const openStart = i;
+      while (i < cell.length && cell[i] === '`') i++;
+      const closeEnd = findMatchingBackticks(cell, i, i - openStart);
+      if (closeEnd >= 0) {
+        out += cell.slice(openStart, closeEnd);
+        i = closeEnd;
+        continue;
+      }
+      out += cell.slice(openStart, i);
+      continue;
+    }
+    if (cell[i] === '\\' && i + 1 < cell.length && cell[i + 1] === '|') {
+      out += '|';
+      i += 2;
+      continue;
+    }
+    out += cell[i];
+    i++;
+  }
+  return out;
+}
+
 /**
  * Splits a Markdown table row into cell strings while respecting both `\|` escapes and
- * inline code spans (so `` | `a | b` | c | `` splits cleanly into 2 cells, not 3).
+ * inline code spans (so `` | `a | b` | c | `` splits cleanly into 2 cells, not 3, and LaTeX `\|`
+ * inside inline math cells such as `$\|Ax - b\|_2$` is preserved).
  */
 function splitTableRow(line: string): string[] {
   let trimmed = line.trim();
@@ -825,12 +856,12 @@ function splitTableRow(line: string): string[] {
       continue;
     }
     if (ch === '|') {
-      cells.push(trimmed.slice(start, i).trim().replace(/\\\|/g, '|'));
+      cells.push(unescapeTablePipesOutsideCode(trimmed.slice(start, i).trim()));
       start = i + 1;
     }
     i++;
   }
-  cells.push(trimmed.slice(start).trim().replace(/\\\|/g, '|'));
+  cells.push(unescapeTablePipesOutsideCode(trimmed.slice(start).trim()));
   return cells;
 }
 
@@ -1293,8 +1324,10 @@ export function splitReply(text: string): string[] {
 
     const trimmed = line.trim();
     if (fenceLength === 0) {
-      if (svgDepth === 0 && !bracketMath && trimmed === '$$') {
-        math = !math;
+      if (svgDepth === 0 && !bracketMath && math) {
+        if (closesMultilineDollarMath(line)) math = false;
+      } else if (svgDepth === 0 && !bracketMath && opensMultilineDollarMath(line)) {
+        math = true;
       } else if (!math) {
         if (svgDepth === 0 && bracketMath) {
           if (closesMultilineBracketMath(line)) bracketMath = false;
